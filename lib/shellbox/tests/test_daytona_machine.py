@@ -50,10 +50,12 @@ from daytona._utils.errors import intercept_errors
 from daytona_api_client_async import SnapshotState
 from daytona_toolbox_api_client_async.exceptions import ApiException as ToolboxApiException
 from multidict import CIMultiDict, CIMultiDictProxy
+from pydantic import ValidationError
 from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_operation_failure
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.backends.daytona.machine import (
     PROVIDER_DIAGNOSTIC_CHAR_LIMIT,
     DaytonaImageBuild,
@@ -76,9 +78,11 @@ from shellbox.backends.daytona.snapshot import (
 from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory, docker
 from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
 from shellbox.image import DockerfileSource, InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
+    Backend,
     Command,
     CommandOutputLost,
     DockerImage,
@@ -97,6 +101,9 @@ from shellbox.machine import (
     matches_execution_requirements,
 )
 from yarl import URL
+
+# Every sandbox declares the provider lifetime its caller derives from its own clock.
+TEST_LIFETIME = DaytonaLifetime(ttl_minutes=90, auto_stop_minutes=30, auto_delete_minutes=30)
 
 
 @pytest.fixture(autouse=True)
@@ -406,7 +413,7 @@ def test_daytona_large_argument_preserves_process_contract(tmp_path: Path, shell
         client.sandbox.fs = RecordedFiles()
         workdir = tmp_path / "work with spaces"
         workdir.mkdir()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(source=RegistryImage("fixture@sha256:" + "a" * 64), workdir=str(workdir))
         )
         body = '/bin/cat; printf "|%s|%s|%s|%s" "$VALUE" "$PWD" "$PATH" "$0"; printf "error" >&2; exit 23'
@@ -499,25 +506,58 @@ def lifecycle_client():
 
 
 @pytest.mark.parametrize("image_build", list(DaytonaImageBuild))
-@pytest.mark.parametrize("auto_stop_interval", [None, 9])
-def test_daytona_creation_sets_orphan_cleanup_and_caller_labels(lifecycle_client, image_build, auto_stop_interval):
+def test_daytona_creation_sets_orphan_cleanup_and_caller_labels(lifecycle_client, image_build):
     async def scenario():
         labels = {"owner": "agent-eval", "lane": "eval", "job": "swe-rebench"}
-        options = {} if auto_stop_interval is None else {"auto_stop_interval": auto_stop_interval}
-        factory = DaytonaMachineFactory(
-            lambda: lifecycle_client, image_build=image_build, ttl_minutes=75, labels=labels, **options
-        )
+        lifetime = DaytonaLifetime(ttl_minutes=75, auto_stop_minutes=9, auto_delete_minutes=45)
+        factory = DaytonaMachineFactory(lifetime, lambda: lifecycle_client, image_build=image_build, labels=labels)
         labels["job"] = "another-job"
         machine = await factory.create(MachineSpec(source=RegistryImage("fixture:latest")))
         try:
             params = lifecycle_client.params
-            assert params.auto_stop_interval == (30 if auto_stop_interval is None else 9)
-            assert params.auto_delete_interval == 0
-            assert params.ttl_minutes == 75
+            assert (params.ttl_minutes, params.auto_stop_interval, params.auto_delete_interval) == (75, 9, 45)
             assert params.labels == {"owner": "agent-eval", "lane": "eval", "job": "swe-rebench"}
         finally:
             await machine.close()
         assert lifecycle_client.deleted and lifecycle_client.closed
+
+    asyncio.run(scenario())
+
+
+def test_daytona_lifetime_never_deletes_a_stopped_sandbox_at_once():
+    # A session holds its sandbox until it closes it, so the provider may not delete a stopped sandbox at once.
+    with pytest.raises(ValueError, match="auto_delete_minutes"):
+        DaytonaLifetime(ttl_minutes=120, auto_stop_minutes=60, auto_delete_minutes=0)
+
+
+def test_daytona_deployment_refuses_an_implicit_lifetime():
+    deployment = ShellboxConfig(
+        order=(Backend.DAYTONA,),
+        options={Backend.DAYTONA: {"api_key_env": "DAYTONA_KEY", "ttl_minutes": 120, "auto_delete_minutes": 30}},
+    )
+    with pytest.raises(ValidationError, match="auto_stop_minutes"):
+        deployment.context(read_secret=lambda _name: "key")
+
+
+def test_daytona_deployment_creates_sandboxes_that_outlive_the_callers_clock(lifecycle_client):
+    clock_seconds = 7_200
+
+    async def scenario():
+        deployment = ShellboxConfig(
+            order=(Backend.DAYTONA,),
+            options={
+                Backend.DAYTONA: {
+                    "client_factory": lambda: lifecycle_client,
+                    **DaytonaLifetime.covering(clock_seconds).options(),
+                }
+            },
+        )
+        async with deployment.context() as machines:
+            async with machines.allocate_machine(MachineSpec(source=RegistryImage("fixture:latest"))):
+                params = lifecycle_client.params
+                assert params.auto_stop_interval * 60 > clock_seconds
+                assert params.auto_delete_interval > 0
+                assert params.ttl_minutes > params.auto_stop_interval
 
     asyncio.run(scenario())
 
@@ -556,47 +596,86 @@ def test_daytona_open_machine_renews_activity_after_provider_failure_and_stops_b
         lifecycle_client.sandbox.refresh_activity = refresh_activity
         lifecycle_client.delete = record_deletion
         monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
-        machine = await DaytonaMachineFactory(lambda: lifecycle_client, auto_stop_interval=9).create(
+        monkeypatch.setattr("shellbox.backends.daytona.transient.sleep", wait)
+        lifetime = DaytonaLifetime(ttl_minutes=90, auto_stop_minutes=9, auto_delete_minutes=30)
+        machine = await DaytonaMachineFactory(lifetime, lambda: lifecycle_client).create(
             MachineSpec(source=RegistryImage("fixture:latest"))
         )
         try:
-            for _ in range(3):
-                interval, tick = await ticks.get()
-                assert interval == 180
-                tick.set_result(None)
+            interval, tick = await ticks.get()
+            assert interval == 180
+            tick.set_result(None)
+            # A transient refusal is retried before the next renewal window.
+            delay, retry = await ticks.get()
+            assert delay < 180
+            retry.set_result(None)
+            interval, tick = await ticks.get()
+            assert interval == 180
+            tick.set_result(None)
             await refreshing.wait()
         finally:
             await machine.close()
+        # The refused renewal is retried, so one provider failure does not end an open session.
         assert events == ["refresh", "refresh", "refresh", "refresh stopped", "delete"]
         assert lifecycle_client.deleted and lifecycle_client.closed
 
     asyncio.run(scenario())
 
 
-def test_daytona_failed_setup_cancels_activity_renewal(lifecycle_client, monkeypatch):
+def test_daytona_refused_activity_renewal_closes_the_machine_instead_of_going_idle(lifecycle_client, monkeypatch):
     async def scenario():
-        sleeping = asyncio.Event()
-        stopped = asyncio.Event()
+        ticks = asyncio.Queue()
+        refused = asyncio.Event()
+
+        async def wait(interval):
+            tick = asyncio.get_running_loop().create_future()
+            await ticks.put((interval, tick))
+            await tick
+
+        async def refresh_activity(**_kwargs):
+            refused.set()
+            raise DaytonaError("sandbox is not running", status_code=404)
+
+        lifecycle_client.sandbox.refresh_activity = refresh_activity
+        monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
+        lifetime = DaytonaLifetime(ttl_minutes=90, auto_stop_minutes=9, auto_delete_minutes=30)
+        machine = await DaytonaMachineFactory(lifetime, lambda: lifecycle_client).create(
+            MachineSpec(source=RegistryImage("fixture:latest"))
+        )
+        interval, tick = await ticks.get()
+        assert interval == 180
+        tick.set_result(None)
+        await refused.wait()
+        # A sandbox whose activity cannot be renewed would idle-stop and then be deleted mid-session, so the machine
+        # ends the session instead of logging the failure and leaving a command to run against a stopped sandbox.
+        await machine._renewal
+        with pytest.raises(MachineTerminated) as failure:
+            await machine.run(Command(("true",)))
+        assert "activity" in str(failure.value)
+        assert lifecycle_client.deleted
+
+    asyncio.run(scenario())
+
+
+def test_daytona_failed_setup_leaves_no_activity_renewal(lifecycle_client, monkeypatch):
+    async def scenario():
+        renewed = asyncio.Event()
 
         async def wait(_interval):
-            sleeping.set()
-            try:
-                await asyncio.Future()
-            finally:
-                stopped.set()
+            renewed.set()
+            await asyncio.Future()
 
         async def failed_setup(_command, **_kwargs):
-            await sleeping.wait()
             raise DaytonaValidationError("setup failed", status_code=400)
 
         lifecycle_client.sandbox.process.exec = failed_setup
         monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
         with pytest.raises(MachineOperationFailed) as failed:
-            await DaytonaMachineFactory(lambda: lifecycle_client).create(
+            await DaytonaMachineFactory(TEST_LIFETIME, lambda: lifecycle_client).create(
                 MachineSpec(source=RegistryImage("fixture:latest"))
             )
         assert failed.value.failure is not None and failed.value.failure.provider_status_code == 400
-        assert stopped.is_set()
+        assert not renewed.is_set()
         assert lifecycle_client.deleted and lifecycle_client.closed
         assert lifecycle_client.params.labels == {"owner": "shellbox"}
 
@@ -612,7 +691,7 @@ def test_daytona_failed_creation_deletes_an_accepted_sandbox(error_type):
 
     async def scenario():
         client = AcceptedThenFailed()
-        factory = DaytonaMachineFactory(client_factory=lambda: client)
+        factory = DaytonaMachineFactory(TEST_LIFETIME, client_factory=lambda: client)
         with pytest.raises(error_type):
             await factory.create(MachineSpec(source=RegistryImage("fixture@sha256:" + "a" * 64), cpus=2))
         assert client.deleted
@@ -655,7 +734,7 @@ def test_daytona_transient_create_failure_falls_through_after_cleanup(
             return FallbackMachine("fallback", spec)
 
     async def scenario():
-        daytona = DaytonaMachineFactory(lambda: client)
+        daytona = DaytonaMachineFactory(TEST_LIFETIME, lambda: client)
         factories = (daytona, FallbackFactory()) if has_fallback else (daytona,)
         async with ShellboxContext(factories) as context:
             spec = MachineSpec(RegistryImage("fixture:latest"))
@@ -712,7 +791,7 @@ def test_daytona_slow_starting_sandbox_answers_its_startup_checks(no_retry_wait,
     client.sandbox.process = SlowStart(error, unanswered=5)
 
     async def scenario():
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("fixture:latest"), workdir="")
         )
         try:
@@ -728,7 +807,7 @@ def test_daytona_slow_starting_sandbox_answers_its_startup_checks(no_retry_wait,
 def test_daytona_unanswered_startup_checks_report_a_lost_connection_at_the_startup_deadline(no_retry_wait):
     client = LocalDaytona()
     client.sandbox.process = SlowStart(_sdk_error(TimeoutError()), unanswered=math.inf)
-    factory = DaytonaMachineFactory(lambda: client, create_timeout=0.2)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client, create_timeout=0.2)
     with pytest.raises(ConnectionError):
         asyncio.run(factory.create(MachineSpec(RegistryImage("fixture:latest"))))
     assert client.deleted and client.closed
@@ -738,7 +817,9 @@ def test_daytona_startup_check_that_answers_a_missing_setsid_fails_at_once(no_re
     client = LocalDaytona()
     client.sandbox.process = SlowStart(_sdk_error(TimeoutError()), unanswered=1, setsid=1)
     with pytest.raises(UnsupportedMachineSpec):
-        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("fixture:latest"))))
+        asyncio.run(
+            DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(MachineSpec(RegistryImage("fixture:latest")))
+        )
     assert client.sandbox.process.requests == 2
     assert client.deleted and client.closed
 
@@ -749,7 +830,7 @@ def test_daytona_startup_check_that_answers_a_missing_setsid_fails_at_once(no_re
 async def test_daytona_allowlist_respects_guest_network_policy(tmp_path: Path, network: NetworkPolicy) -> None:
     client = LocalDaytona()
     policy = DaytonaNetworkPolicy(DaytonaNetworkMode.DOMAIN_ALLOW_LIST, "example.org")
-    factory = DaytonaMachineFactory(lambda: client, network_policy=policy)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client, network_policy=policy)
     spec = MachineSpec(
         source=RegistryImage("ubuntu:24.04"),
         workdir=str(tmp_path),
@@ -770,7 +851,9 @@ async def test_daytona_allowlist_respects_guest_network_policy(tmp_path: Path, n
 @pytest.mark.asyncio
 async def test_daytona_block_all_refuses_required_network() -> None:
     policy = DaytonaNetworkPolicy(DaytonaNetworkMode.BLOCK_ALL)
-    factory = DaytonaMachineFactory(lambda: pytest.fail("No sandbox may be created"), network_policy=policy)
+    factory = DaytonaMachineFactory(
+        TEST_LIFETIME, lambda: pytest.fail("No sandbox may be created"), network_policy=policy
+    )
     spec = MachineSpec(
         source=RegistryImage("ubuntu:24.04"), network=NetworkPolicy.ALLOW, capabilities=MachineCapability.NETWORK
     )
@@ -811,7 +894,7 @@ def test_daytona_offline_machine_waits_for_its_network_policy_to_apply() -> None
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = EgressProbes("OPEN\n", "OPEN\n", "CLOSED\n")
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
         await machine.close()
@@ -854,7 +937,7 @@ def test_daytona_replaces_only_persistently_open_starts(monkeypatch, image_build
         return client
 
     async def scenario():
-        factory = DaytonaMachineFactory(new_client, image_build=image_build)
+        factory = DaytonaMachineFactory(TEST_LIFETIME, new_client, image_build=image_build)
         spec = MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         task = asyncio.create_task(factory.create(spec))
         await first_delete_started.wait()
@@ -946,7 +1029,7 @@ def test_daytona_declarative_dockerfile_retry_busts_cache_and_keeps_context(monk
         return client
 
     async def scenario():
-        factory = DaytonaMachineFactory(new_client, image_build=DaytonaImageBuild.DECLARATIVE)
+        factory = DaytonaMachineFactory(TEST_LIFETIME, new_client, image_build=DaytonaImageBuild.DECLARATIVE)
         spec = MachineSpec(DockerfileSource(context=tmp_path, dockerfile=dockerfile_path), workdir="")
         machine = await factory.create(spec)
         await machine.close()
@@ -984,7 +1067,7 @@ def test_daytona_open_egress_does_not_retry_after_startup_deadline(monkeypatch) 
             clients.append(client)
             return client
 
-        factory = DaytonaMachineFactory(new_client, create_timeout=60.0)
+        factory = DaytonaMachineFactory(TEST_LIFETIME, new_client, create_timeout=60.0)
         with pytest.raises(MachineOperationFailed, match="OPEN"):
             await factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
 
@@ -998,7 +1081,7 @@ def test_daytona_deadline_during_cutoff_poll_preserves_completed_open_probe(monk
     monkeypatch.setattr(daytona_machine, "CUTOFF_POLL", 10.0)
     client = LocalDaytona()
     client.sandbox.process = PreparedEgressProbes("OPEN")
-    factory = DaytonaMachineFactory(lambda: client, create_timeout=0.05)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client, create_timeout=0.05)
     with pytest.raises(MachineOperationFailed, match="OPEN"):
         asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
     assert client.deleted and client.closed
@@ -1025,7 +1108,7 @@ def test_daytona_wait_for_destruction_timeout_reports_sandbox(monkeypatch) -> No
 
         client = HungDeletion()
         client.sandbox.process = ExhaustBudgetOnProbe("OPEN")
-        factory = DaytonaMachineFactory(lambda: client, create_timeout=60.0)
+        factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client, create_timeout=60.0)
         with pytest.raises(MachineOperationFailed) as failed:
             await factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
         assert client.params is not None and client.params.name in str(failed.value)
@@ -1039,7 +1122,7 @@ def test_daytona_inconclusive_probe_fails_without_replacement(monkeypatch, answe
     monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
     client = LocalDaytona()
     client.sandbox.process = PreparedEgressProbes(answer, exit_code=exit_code)
-    factory = DaytonaMachineFactory(lambda: client)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client)
     with pytest.raises(MachineOperationFailed, match=answer):
         asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
     assert client.sandbox.process.probes == 1
@@ -1069,7 +1152,9 @@ def test_daytona_hung_runner_lookup_still_deletes_and_replaces_open_sandbox(monk
         return client
 
     async def scenario():
-        machine = await DaytonaMachineFactory(new_client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, new_client).create(
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+        )
         await machine.close()
 
     asyncio.run(scenario())
@@ -1081,7 +1166,7 @@ def test_daytona_failed_deletion_stops_open_egress_replacement(monkeypatch) -> N
     monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
     client = FailedDeletion(DaytonaError("Deletion refused", status_code=403))
     client.sandbox.process = PreparedEgressProbes("OPEN")
-    factory = DaytonaMachineFactory(lambda: client)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client)
     with pytest.raises(MachineOperationFailed) as failed:
         asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
     assert failed.value.failure.provider_status_code == 403
@@ -1095,7 +1180,11 @@ def test_daytona_offline_probe_without_an_exit_status_is_deleted_before_use(monk
     client = LocalDaytona()
     client.sandbox.process = EgressProbes("CLOSED\n", exit_code=None)
     with pytest.raises(MachineOperationFailed, match="CLOSED"):
-        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")))
+        asyncio.run(
+            DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
+                MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+            )
+        )
     assert client.deleted and client.closed
 
 
@@ -1105,7 +1194,7 @@ def test_daytona_stalled_offline_probe_ends_at_the_startup_deadline() -> None:
     client.sandbox.process = StalledProbe()
     with pytest.raises(ConnectionError, match="startup deadline"):
         asyncio.run(
-            DaytonaMachineFactory(lambda: client).create(
+            DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
                 MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", startup_timeout=1)
             )
         )
@@ -1124,10 +1213,10 @@ def test_daytona_offline_probe_detects_a_reachable_address(monkeypatch) -> None:
         offline, client = LocalDaytona(), LocalDaytona()
         try:
             with pytest.raises(MachineOperationFailed, match="OPEN"):
-                await DaytonaMachineFactory(lambda: offline).create(
+                await DaytonaMachineFactory(TEST_LIFETIME, lambda: offline).create(
                     MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
                 )
-            online = await DaytonaMachineFactory(lambda: client).create(
+            online = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
                 MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", network=NetworkPolicy.ALLOW)
             )
             await online.close()
@@ -1144,7 +1233,7 @@ def test_daytona_block_all_policy_creates_online_specs_offline() -> None:
         client = LocalDaytona()
         client.sandbox.process = EgressProbes("CLOSED\n")
         factory = DaytonaMachineFactory(
-            lambda: client, network_policy=DaytonaNetworkPolicy(DaytonaNetworkMode.BLOCK_ALL)
+            TEST_LIFETIME, lambda: client, network_policy=DaytonaNetworkPolicy(DaytonaNetworkMode.BLOCK_ALL)
         )
         machine = await factory.create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="", network=NetworkPolicy.ALLOW)
@@ -1160,7 +1249,7 @@ def test_daytona_binary_command_and_files(tmp_path: Path) -> None:
     async def scenario() -> None:
         client = LocalDaytona()
         workdir = tmp_path / "work"
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(
                 source=RegistryImage("ubuntu:24.04"),
                 workdir=str(workdir),
@@ -1171,7 +1260,7 @@ def test_daytona_binary_command_and_files(tmp_path: Path) -> None:
                 startup_timeout=900,
             )
         )
-        assert client.params.ttl_minutes == 360
+        assert client.params.ttl_minutes == TEST_LIFETIME.ttl_minutes
         resources = (await client.snapshot.get(client.params.snapshot)).params.resources
         assert (resources.cpu, resources.memory, resources.disk) == (2, 2, 2)
         assert client.params.os_user == "root"
@@ -1229,7 +1318,7 @@ def test_daytona_recreated_workdir_reopens_path_for_next_command(tmp_path: Path,
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = StaleWorkdirProcess()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="" if inherit_image_workdir else str(workdir))
         )
         try:
@@ -1255,7 +1344,7 @@ def test_daytona_output_count_ignores_provider_diagnostics(tmp_path: Path) -> No
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = NoisyCountProcess()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -1285,7 +1374,7 @@ def test_daytona_output_removed_by_the_guest_is_reported_as_lost(tmp_path: Path)
         client = LocalDaytona()
         process = ClearedTmpProcess()
         client.sandbox.process = process
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         process.armed = True
@@ -1311,9 +1400,9 @@ def test_daytona_output_collection_uses_its_own_deadline(collection_timeout: flo
     async def scenario():
         client = LocalDaytona()
         client.sandbox.fs = SlowFiles()
-        machine = await DaytonaMachineFactory(lambda: client, output_collection_timeout=collection_timeout).create(
-            MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
-        )
+        machine = await DaytonaMachineFactory(
+            TEST_LIFETIME, lambda: client, output_collection_timeout=collection_timeout
+        ).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
         try:
             command = Command(("sh", "-c", "printf out; printf err >&2"))
             if succeeds:
@@ -1346,7 +1435,10 @@ def test_daytona_output_capture_preserves_provider_startup_failure(tmp_path: Pat
         client = LocalDaytona()
         client.sandbox.process = RejectedCommandProcess()
         machine = DaytonaMachine(
-            client.sandbox, MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path)), AsyncExitStack()
+            client.sandbox,
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path)),
+            AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         try:
             with pytest.raises(RuntimeError, match="Failed to measure command output") as caught:
@@ -1388,7 +1480,7 @@ def test_daytona_command_interruption_stops_descendants_and_preserves_next_comma
 
         client = LocalDaytona()
         client.sandbox.process = HeldStop()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         child = None
@@ -1467,7 +1559,7 @@ def test_daytona_unanswered_command_cleanup_reports_a_lost_machine(tmp_path, mon
         client = LocalDaytona()
         process = HungCleanup()
         client.sandbox.process = process
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         process.armed = True
@@ -1502,7 +1594,7 @@ def test_daytona_failed_interruption_cleanup_closes_machine(tmp_path, interrupt_
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = FailedStop()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         pending = asyncio.create_task(
@@ -1530,7 +1622,7 @@ def test_daytona_failed_interruption_cleanup_closes_machine(tmp_path, interrupt_
 def test_daytona_machine_its_owner_closed_rejects_commands_as_misuse(tmp_path):
     async def scenario():
         client = LocalDaytona()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         await machine.close()
@@ -1556,7 +1648,7 @@ def test_daytona_user_probe_interruption_preserves_the_machine(tmp_path, interru
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = BlockedProbe()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -1604,7 +1696,7 @@ def test_daytona_cancellation_during_upload_removes_staged_command_and_preserves
         client = LocalDaytona()
         files = BlockedUpload()
         client.sandbox.fs = files
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -1641,7 +1733,7 @@ def test_daytona_provider_timeout_remains_an_infrastructure_error(tmp_path, comm
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = FailedRequest()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -1711,7 +1803,7 @@ def test_daytona_command_runs_once_when_its_request_fails_in_transit(tmp_path, n
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = LostConnection("candidate-run", losses=1, runs_first=command_ran, error=error)
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -1729,7 +1821,7 @@ def test_daytona_command_fails_when_its_request_keeps_losing_the_connection(tmp_
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = LostConnection("candidate-run", losses=math.inf, runs_first=False)
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -1754,7 +1846,7 @@ def test_daytona_repeated_command_request_keeps_its_provider_failure(tmp_path, n
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = FailedStart("candidate-run", losses=1, runs_first=False)
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -1772,7 +1864,7 @@ def test_daytona_command_fails_when_its_shell_dies_after_a_lost_connection(tmp_p
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = LostConnection("candidate-run", losses=1, runs_first=True)
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -1795,7 +1887,7 @@ def test_daytona_repeats_a_repeatable_request_that_lost_its_connection(tmp_path,
         else:
             client.sandbox.process = LostConnection(lost, losses=1, runs_first=True)
         workdir = tmp_path / "work"
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(workdir))
         )
         source = tmp_path / "source"
@@ -1934,7 +2026,7 @@ def test_daytona_provider_failures_report_a_lost_machine(provider_error, state, 
     client.sandbox.refresh_data = refresh_data
 
     async def scenario():
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
         try:
@@ -2026,7 +2118,12 @@ def test_daytona_started_sandbox_reports_failures_other_than_a_rejected_request_
     )
 
     async def scenario():
-        machine = DaytonaMachine(sandbox, MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""), AsyncExitStack())
+        machine = DaytonaMachine(
+            sandbox,
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""),
+            AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
+        )
         with pytest.raises(expected) as caught:
             await machine.run(Command(("true",)))
         assert caught.value is provider_error or caught.value.__cause__ is provider_error
@@ -2063,7 +2160,9 @@ def test_daytona_creation_reports_an_unreachable_new_sandbox_as_a_lost_connectio
 
     async def scenario():
         with pytest.raises(expected) as caught:
-            await DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+            await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
+                MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+            )
         assert caught.value is provider_error or caught.value.__cause__ is provider_error
 
     asyncio.run(scenario())
@@ -2081,7 +2180,7 @@ def test_daytona_full_sandbox_reports_a_full_machine():
     client.sandbox.process = FullDisk()
 
     async def scenario():
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
         try:
@@ -2111,7 +2210,7 @@ def test_daytona_cancellation_during_failed_command_cleanup_remains_cancellation
     async def scenario():
         client = FailedDeletion(deletion_error) if deletion_failure else LocalDaytona()
         client.sandbox.process = BlockedCleanup()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
         pending = asyncio.create_task(machine.run(Command(("candidate-fail",))))
@@ -2159,7 +2258,7 @@ def test_daytona_client_that_never_closes_cannot_outlast_a_deadline(monkeypatch,
 
     async def scenario():
         client = StuckClient()
-        machine = await DaytonaMachineFactory(lambda: client, auto_stop_interval=0).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
         command = Command(("sleep", "60"), timeout=0.05 if deadline_on == "command" else None)
@@ -2192,7 +2291,7 @@ def test_daytona_output_failure_retains_cleanup_note_on_the_primary_error():
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = FailedOutputAndCleanup()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
         with pytest.raises(ConnectionError) as caught:
@@ -2228,7 +2327,7 @@ def test_daytona_root_cleanup_does_not_execute_candidate_path_programs(tmp_path,
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = ImageProcess()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(
                 RegistryImage("ubuntu:24.04"),
                 workdir=str(tmp_path),
@@ -2273,7 +2372,7 @@ def test_daytona_completion_between_probe_and_stop_preserves_the_machine(tmp_pat
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = CompletionDuringStop()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
         )
         try:
@@ -2319,7 +2418,7 @@ def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error
     async def scenario():
         client = FailedDeletion(deletion_error) if deletion_failure else LocalDaytona()
         client.sandbox.process = FailedCleanup()
-        machine = await DaytonaMachineFactory(lambda: client).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
         error_type = OSError if primary_failure else MachineTerminated
@@ -2371,7 +2470,9 @@ def test_nonroot_tampering_cannot_authorize_root_commands(backend, tampering):
         machine = (
             guest
             if backend == "docker"
-            else DaytonaMachine(SimpleNamespace(process=GuestProcess(), fs=GuestFiles()), guest.spec, resources)
+            else DaytonaMachine(
+                SimpleNamespace(process=GuestProcess(), fs=GuestFiles()), guest.spec, resources, lifetime=TEST_LIFETIME
+            )
         )
         try:
             await guest.run(Command(("sh", "-c", "setsid sleep 7200 >/dev/null 2>&1 & echo $! > /tmp/victim.pid")))
@@ -2451,7 +2552,7 @@ def test_daytona_rejects_nonroot_execution_without_session_preserving_su(tmp_pat
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = MissingSessionOption()
-        factory = DaytonaMachineFactory(lambda: client)
+        factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client)
         spec = MachineSpec(
             RegistryImage("ubuntu:24.04"), workdir=str(tmp_path), required_command_user="nobody" if declared else None
         )
@@ -2476,7 +2577,7 @@ def test_daytona_rejects_nonroot_execution_without_session_preserving_su(tmp_pat
 @pytest.mark.requires_host_setsid
 def test_daytona_accepts_numeric_root_and_declines_other_explicit_groups(tmp_path):
     async def scenario():
-        factory = DaytonaMachineFactory(LocalDaytona)
+        factory = DaytonaMachineFactory(TEST_LIFETIME, LocalDaytona)
         source = RegistryImage("ubuntu:24.04")
         assert not factory.matches(MachineSpec(source, required_command_user="123:456"))
         request = MachineSpec(source, workdir=str(tmp_path), required_command_user="0:0")
@@ -2504,7 +2605,7 @@ def test_daytona_resource_preserves_script_metadata(tmp_path: Path, mode: int, e
             mode=f"{mode:o}",
             mtime_ns=mtime * 10**9,
         )
-        machine = await DaytonaMachineFactory(LocalDaytona).create(
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, LocalDaytona).create(
             MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(target.parent))
         )
         try:
@@ -2536,7 +2637,7 @@ def test_daytona_factory_owns_clients_across_worker_event_loops(tmp_path: Path) 
                 raise ConnectionError("Sandbox creation failed")
             return await super().create(params, timeout=timeout)
 
-    factory = DaytonaMachineFactory(LoopClient)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, LoopClient)
 
     async def scenario(index):
         spec = MachineSpec(
@@ -2584,7 +2685,7 @@ def test_daytona_reuses_snapshot_until_build_inputs_or_resources_change(tmp_path
     spec = MachineSpec(
         source=DockerfileSource(Path("."), dockerfile), workdir=str(tmp_path / "work"), cpus=1, memory_mb=1024
     )
-    factory = DaytonaMachineFactory(client_factory)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, client_factory)
 
     async def scenario():
         for current in (spec, spec, replace(spec, memory_mb=2048)):
@@ -2608,7 +2709,7 @@ def test_daytona_rejects_add_inputs_before_building(tmp_path, instruction, image
     dockerfile.write_text(f"FROM ubuntu:24.04\n{instruction}\n")
     (tmp_path / "payload.tar").write_bytes(b"archive fixture")
     client = LocalDaytona()
-    factory = DaytonaMachineFactory(lambda: client, image_build=image_build)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client, image_build=image_build)
     spec = MachineSpec(DockerfileSource(tmp_path, dockerfile))
     assert not factory.matches(spec)
     with pytest.raises(UnsupportedMachineSpec, match="ADD"):
@@ -2626,7 +2727,7 @@ def test_declarative_build_starts_sandbox_from_image_without_snapshot(tmp_path, 
     dockerfile.write_text("FROM ubuntu:24.04\nRUN true\n")
     source = RegistryImage("ubuntu:24.04") if source_kind == "registry" else DockerfileSource(context, dockerfile)
     client = LocalDaytona()
-    factory = DaytonaMachineFactory(lambda: client, image_build=DaytonaImageBuild.DECLARATIVE)
+    factory = DaytonaMachineFactory(TEST_LIFETIME, lambda: client, image_build=DaytonaImageBuild.DECLARATIVE)
     spec = MachineSpec(source=source, workdir=str(tmp_path / "work"), cpus=4, memory_mb=8192, storage_mb=10240)
 
     async def scenario():
@@ -2657,7 +2758,7 @@ def test_daytona_rejects_dockerfile_outside_build_context(tmp_path):
     client = LocalDaytona()
     with pytest.raises(UnsupportedMachineSpec, match="build context root"):
         asyncio.run(
-            DaytonaMachineFactory(client_factory=lambda: client).create(
+            DaytonaMachineFactory(TEST_LIFETIME, client_factory=lambda: client).create(
                 MachineSpec(source=DockerfileSource(context, dockerfile), cpus=1)
             )
         )
@@ -2676,7 +2777,9 @@ def test_daytona_pending_snapshot_times_out_and_closes_client(startup_timeout) -
             return snapshot
 
     client.snapshot = PendingSnapshots()
-    factory = DaytonaMachineFactory(lambda: client, create_timeout=0.01 if startup_timeout is None else 60)
+    factory = DaytonaMachineFactory(
+        TEST_LIFETIME, lambda: client, create_timeout=0.01 if startup_timeout is None else 60
+    )
     with pytest.raises(TimeoutError):
         asyncio.run(factory.create(MachineSpec(RegistryImage("ubuntu:24.04"), startup_timeout=startup_timeout)))
     assert client.snapshot.snapshots
@@ -2699,7 +2802,11 @@ def test_daytona_failed_snapshot_closes_client_without_starting_sandbox() -> Non
 
     client.snapshot = FailedSnapshots()
     with pytest.raises(RuntimeError, match="COPY input was missing"):
-        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(source=RegistryImage("ubuntu:24.04"))))
+        asyncio.run(
+            DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(
+                MachineSpec(source=RegistryImage("ubuntu:24.04"))
+            )
+        )
     assert client.params is None
     assert client.closed
 
@@ -3067,7 +3174,12 @@ def test_daytona_command_failure_records_its_request_sandbox_and_elapsed_time():
     )
 
     async def scenario():
-        machine = DaytonaMachine(sandbox, MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""), AsyncExitStack())
+        machine = DaytonaMachine(
+            sandbox,
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""),
+            AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
+        )
         with pytest.raises(MachineOperationFailed) as caught:
             await machine.run(Command(("true",)))
         return caught.value.failure
@@ -3112,7 +3224,7 @@ def test_daytona_status_less_startup_failure_records_its_sandbox_and_phase(probe
     client.sandbox.process = FailedStartup()
     spec = MachineSpec(RegistryImage("ubuntu:24.04"), required_command_user="nobody", network=NetworkPolicy.ALLOW)
     with pytest.raises(MachineOperationFailed) as caught:
-        asyncio.run(DaytonaMachineFactory(lambda: client).create(spec))
+        asyncio.run(DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(spec))
     assert client.closed and client.deleted
     diagnostics = caught.value.failure.diagnostics
     assert diagnostics.keys() == {
@@ -3196,7 +3308,7 @@ def _cutoff_spec(tmp_path: Path) -> MachineSpec:
 
 def test_daytona_matches_a_machine_that_goes_offline_after_setup(tmp_path):
     spec = _cutoff_spec(tmp_path)
-    assert DaytonaMachineFactory(lambda: LocalDaytona()).matches(spec)
+    assert DaytonaMachineFactory(TEST_LIFETIME, lambda: LocalDaytona()).matches(spec)
     assert not matches_execution_requirements(spec, capabilities=LINUX_PROCESS_CAPABILITIES)
 
 
@@ -3222,7 +3334,7 @@ def test_a_machine_that_cannot_cut_its_network_refuses_to_go_offline():
 def test_daytona_blocks_egress_and_proves_it_from_inside(tmp_path):
     async def scenario():
         client = _cutoff_client()
-        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(_cutoff_spec(tmp_path))
         try:
             await finish_setup(machine, machine.spec)
         finally:
@@ -3240,7 +3352,7 @@ def test_daytona_cut_that_leaves_egress_open_fails_the_machine(tmp_path, monkeyp
         monkeypatch.setattr(daytona_machine, "EGRESS_PROBE_TARGETS", (("127.0.0.1", port),))
         monkeypatch.setattr(daytona_machine, "CUTOFF_TIMEOUT", 0.0)
         client = _cutoff_client()
-        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(_cutoff_spec(tmp_path))
         try:
             with pytest.raises(MachineOperationFailed, match="has egress although"):
                 await machine.block_network()
@@ -3255,7 +3367,7 @@ def test_daytona_cut_that_leaves_egress_open_fails_the_machine(tmp_path, monkeyp
 def test_daytona_cut_whose_probe_cannot_run_fails_the_machine(tmp_path):
     async def scenario():
         client = _cutoff_client()
-        machine = await DaytonaMachineFactory(lambda: client).create(_cutoff_spec(tmp_path))
+        machine = await DaytonaMachineFactory(TEST_LIFETIME, lambda: client).create(_cutoff_spec(tmp_path))
 
         async def no_dev_tcp(_command, **_kwargs):
             return SimpleNamespace(exit_code=0, result="NO_PROBE\n")

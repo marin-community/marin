@@ -33,9 +33,9 @@ from harbor.environments.model_relay import (
 )
 from harbor.models.environment_type import EnvironmentType
 from harbor.models.trial.paths import EnvironmentPaths
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.backends.daytona.machine import (
     DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
-    DEFAULT_SANDBOX_TTL_MINUTES,
     DaytonaImageBuild,
     DaytonaMachine,
 )
@@ -97,9 +97,9 @@ class DaytonaEnvironment(BaseEnvironment):
     def __init__(
         self,
         *args,
+        sandbox_clock_sec: float | None = None,
         client_factory: Callable[[], AsyncDaytona] | None = None,
         network_policy: dict[str, str] | None = None,
-        ttl_minutes: int = DEFAULT_SANDBOX_TTL_MINUTES,
         create_timeout: float = 600,
         image_build: str = DaytonaImageBuild.SNAPSHOT,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
@@ -127,16 +127,24 @@ class DaytonaEnvironment(BaseEnvironment):
                 connection.client_factory() if connection is not None else None
             )
         self.image_build = DaytonaImageBuild(image_build)
-        self.deployment = ShellboxConfig(
+        # An absent clock keeps the environment constructible for callers that only
+        # inspect the task definition, such as snapshot preflight; starting a
+        # sandbox then fails with the error below.
+        self.lifetime = (
+            None
+            if sandbox_clock_sec is None
+            else DaytonaLifetime.covering(sandbox_clock_sec)
+        )
+        self.deployment = None if self.lifetime is None else ShellboxConfig(
             order=(Backend.DAYTONA,),
             options={
                 Backend.DAYTONA: {
                     "client_factory": client_factory,
-                    "ttl_minutes": ttl_minutes,
                     "create_timeout": create_timeout,
                     "output_collection_timeout": output_collection_timeout,
                     "network_policy": network_policy,
                     "image_build": self.image_build,
+                    **self.lifetime.options(),
                 }
             },
         )
@@ -207,6 +215,10 @@ class DaytonaEnvironment(BaseEnvironment):
         if force_build:
             raise ValueError(
                 "Shellbox snapshots are immutable; change the prepared image or build inputs"
+            )
+        if self.deployment is None:
+            raise ValueError(
+                "A Daytona task machine needs a bounded clock: set the trial attempt timeout or every phase timeout"
             )
         spec = self._machine_spec()
         judge, candidate = task_model_relays(

@@ -18,12 +18,15 @@ import pytest
 pytest.importorskip("daytona")
 
 from daytona import DaytonaError, DaytonaNotFoundError, DaytonaTimeoutError, SandboxState
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.backends.daytona.machine import DaytonaMachine
 from shellbox.backends.daytona.process import RECONNECT_RETRIES
 from shellbox.http_service import HttpResponse, serve_http
 from shellbox.image import RegistryImage
 from shellbox.machine import Command, MachineSpec, MachineTerminated
 from shellbox.process_framing import EXIT, PAD, STDERR, STDOUT, encode_frame
+
+TEST_LIFETIME = DaytonaLifetime(ttl_minutes=90, auto_stop_minutes=30, auto_delete_minutes=30)
 
 
 class SessionAPI:
@@ -152,6 +155,7 @@ def session_machine(tmp_path):
         SimpleNamespace(process=api, id="fixture-sandbox"),
         MachineSpec(RegistryImage("fixture"), workdir=str(tmp_path), env={"TAG": "spec"}),
         resources,
+        lifetime=TEST_LIFETIME,
     )
     return machine, api
 
@@ -463,6 +467,7 @@ def test_daytona_process_stream_without_an_exit_frame_is_a_lost_connection_unles
             _replay_sandbox(api),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         with pytest.raises(expected):
@@ -497,6 +502,7 @@ def test_daytona_process_reconnects_after_ws_1006_and_deduplicates_replayed_fram
             _replay_sandbox(api),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         assert await asyncio.wait_for(output(session), 5) == b"hello world"
@@ -527,6 +533,7 @@ def test_daytona_process_recovers_clean_eof_mid_frame(fast_reconnect_sleep):
             _replay_sandbox(api),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         assert await asyncio.wait_for(output(session), 5) == b"hello world"
@@ -549,6 +556,7 @@ def test_daytona_process_ignores_ws_1006_after_exit_frame(fast_reconnect_sleep):
             _replay_sandbox(api),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         assert await asyncio.wait_for(output(session), 5) == b"done"
@@ -578,6 +586,7 @@ def test_daytona_process_survives_more_disconnects_than_retry_limit_when_progres
             _replay_sandbox(api),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         assert await asyncio.wait_for(output(session), 5) == b"".join(chunks)
@@ -597,6 +606,7 @@ def test_daytona_process_stops_reconnecting_on_persistent_disconnect(fast_reconn
             _replay_sandbox(api, state=SandboxState.STARTED),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         with pytest.raises(ConnectionError):
@@ -616,6 +626,7 @@ def test_daytona_process_does_not_reconnect_when_sandbox_stopped(fast_reconnect_
             _replay_sandbox(api, state=SandboxState.STOPPED),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         with pytest.raises(MachineTerminated):
@@ -642,6 +653,7 @@ def test_daytona_process_preserves_sdk_wrapped_callback_errors_without_retrying(
             _replay_sandbox(api),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         with pytest.raises(ValueError):
@@ -668,6 +680,7 @@ def test_daytona_process_rejects_divergent_log_replay(fast_reconnect_sleep):
             _replay_sandbox(api),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         with pytest.raises(RuntimeError, match="diverged"):
@@ -710,6 +723,7 @@ def test_daytona_process_close_during_backoff_does_not_reopen_stream(monkeypatch
             _replay_sandbox(api),
             MachineSpec(RegistryImage("fixture"), workdir="/"),
             AsyncExitStack(),
+            lifetime=TEST_LIFETIME,
         )
         session = await machine.open_process(Command(("true",)))
         await asyncio.wait_for(sleeping.wait(), 5)

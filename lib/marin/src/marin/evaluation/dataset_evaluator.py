@@ -20,6 +20,7 @@ from rigging.timing import Duration
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import PiThinkingFormat
 from rolloutengine.models import RolloutLimits
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
@@ -91,8 +92,16 @@ def terminus_interleaved_thinking(model: ModelConfig) -> bool:
     return AGENT_BOOLEANS[value]
 
 
-def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfig:
-    """Bind curated evaluation settings to Shellbox's deployment schema."""
+def attempt_clock_seconds(model: ModelConfig, settings: CuratedSettings) -> float:
+    """The clock that bounds one curated attempt: its request or agent clock plus grading."""
+    return max(model.evaluation_request_timeout, settings.agent_timeout or 0.0) + VERIFIER_TIMEOUT
+
+
+def evaluation_deployment(settings: TaskMachineSettings | None, *, clock_seconds: float) -> ShellboxConfig:
+    """Bind curated evaluation settings to Shellbox's deployment schema.
+
+    ``clock_seconds`` is the attempt clock the task machines must outlive.
+    """
     if settings is None:
         return ShellboxConfig(order=(Backend.LOCAL,))
     backend = Backend(settings.backend)
@@ -101,6 +110,7 @@ def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfi
     options = settings.model_dump(mode="json", include={"image_build"}, exclude_none=True)
     if backend is Backend.DAYTONA:
         options["api_key_env"] = DAYTONA_EVAL_API_KEY_ENV
+        options.update(DaytonaLifetime.covering(clock_seconds).options())
     if backend is Backend.LOCAL:
         return ShellboxConfig(order=(backend,), options={backend: options})
     return ShellboxConfig(
@@ -122,6 +132,7 @@ def runtime_config(
     if not isinstance(context, int) or context < 2:
         raise ValueError(f"Server {endpoint.model} did not report a usable max_model_len")
     assert model.effective_tokenizer_revision is not None
+    attempt_clock = attempt_clock_seconds(model, settings)
     return EvaluationRunConfig(
         model=ModelIdentity(
             name=endpoint.model,
@@ -153,11 +164,11 @@ def runtime_config(
             model_turn_timeout=model.evaluation_request_timeout,
             tool_turn_timeout=None,
             total_turn_timeout=model.evaluation_request_timeout,
-            attempt_timeout=model.evaluation_request_timeout + VERIFIER_TIMEOUT,
+            attempt_timeout=attempt_clock,
             verifier_timeout=VERIFIER_TIMEOUT,
             cleanup_timeout=RUN_CLEANUP_TIMEOUT,
         ),
-        deployment=evaluation_deployment(settings.task_machine),
+        deployment=evaluation_deployment(settings.task_machine, clock_seconds=attempt_clock),
         task_machine=(
             MachineRuntimeSpec(
                 # Agent episodes replace the network policy and GPUs with each task's own.

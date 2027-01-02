@@ -357,14 +357,20 @@ reference or build-context contents and the requested resources. Use immutable
 image references. A mutable tag can select a snapshot built from an earlier image.
 Snapshot creation requires available organization quota.
 Machine cleanup deletes the sandbox and retains the snapshot for reuse.
-`DaytonaMachineFactory(auto_stop_interval=30)` sets the idle-stop interval in
-minutes and configures Daytona to delete sandboxes immediately on stop. An open
-machine renews activity at one-third of that interval because a running guest command does not
-reset Daytona's idle timer. Closing the machine stops renewal before deleting
-the sandbox. If the client process exits without cleanup, renewal stops and idle cleanup
-reclaims the sandbox. `auto_stop_interval=0` disables idle stop and renewal.
-`ttl_minutes` remains the hard wall-clock cap, defaulting to 360 minutes,
-including while activity is renewed.
+Every caller passes a `DaytonaLifetime`, which sets three provider limits in
+minutes: `ttl_minutes` caps the whole sandbox, `auto_stop_minutes` stops it after
+that much inactivity, and `auto_delete_minutes` is the grace Daytona keeps a
+stopped sandbox before deleting it. A zero grace is refused: it deletes a
+sandbox the moment it stops, while a session may still hold it.
+`DaytonaLifetime.covering(clock_seconds)` derives all three from the caller's own
+longest trial, agent, or tool clock; `lifetime.options()` returns the matching
+`options.daytona` deployment fields. An open machine renews activity at one-third
+of `auto_stop_minutes` because a running guest command does not reset Daytona's
+idle timer. A renewal the provider keeps refusing after its retries closes the
+machine instead of leaving a command to run against a sandbox that is about to
+be reclaimed. Closing the machine stops renewal before deleting the sandbox.
+If the client process exits without cleanup, renewal stops and the provider's own
+idle stop and deletion grace reclaim the sandbox.
 Pass `labels={"owner": "agent-eval", "lane": "eval", "job": "swe-rebench"}`
 to attach ownership metadata to every sandbox the factory creates. Use a job
 prefix and lane, without personal information or credentials. The default

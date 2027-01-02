@@ -6,16 +6,19 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from omegaconf import OmegaConf
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.deployment import DAYTONA_EGRESS
 
 import cloud.iris.iris_backend as launcher
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 
+DAYTONA_LIFETIME = DaytonaLifetime.covering(1_800).options()
+
 
 def test_unlisted_daytona_needs_no_credentials(monkeypatch):
     monkeypatch.delenv("UNUSED_DAYTONA_KEY", raising=False)
     sessions = OmegaConf.create(
-        {"factory_order": ["shellsim"], "daytona": {"api_key_env": "UNUSED_DAYTONA_KEY", "ttl_minutes": 60}}
+        {"factory_order": ["shellsim"], "daytona": {"api_key_env": "UNUSED_DAYTONA_KEY", **DAYTONA_LIFETIME}}
     )
     config = OmegaConf.create(
         {
@@ -45,6 +48,7 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
                         backend: {
                             "api_key_env": "JUDGE_TEST_KEY",
                             **({"base_url": "https://judge.example.org/v1"} if backend == "remote_judge" else {}),
+                            **(DAYTONA_LIFETIME if backend == "daytona" else {}),
                         },
                     }
                 }
@@ -74,7 +78,7 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
                 "environment": {
                     "task_sessions": {
                         "factory_order": ["daytona"],
-                        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
+                        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", **DAYTONA_LIFETIME},
                         "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_ORG_KEY"}},
                     }
                 },
@@ -101,7 +105,7 @@ def test_launch_declares_daytona_and_remote_judge_hosts(tmp_path, monkeypatch):
     raw["skyrl"]["environment"] = {
         "task_sessions": {
             "factory_order": ["daytona"],
-            "daytona": {"api_key_env": "TRAIN_TEST_KEY"},
+            "daytona": {"api_key_env": "TRAIN_TEST_KEY", **DAYTONA_LIFETIME},
             "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_TEST_KEY"}},
             "remote_judge": {"base_url": "https://api.together.ai/v1", "api_key_env": "JUDGE_TEST_KEY"},
         }

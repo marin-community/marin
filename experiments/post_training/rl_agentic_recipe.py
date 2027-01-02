@@ -7,6 +7,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 from rolloutengine.agents.pi.agent import PI_HARNESS
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from skyrlrecipe import RecipePatch, sections
 
 from experiments.post_training.rl_presets import CHECKPOINT_EVALUATION, BatchMix, Preset, Recipe
@@ -24,15 +25,6 @@ NO_IMAGE_SANDBOX = "no-image-sandbox"
 
 _BATCH_MIX = BatchMix({"agentic": Fraction(1, 2), "nonagentic": Fraction(1, 2)})
 _TRAINING_MACHINE_SLOTS = 256
-
-IMAGE_SANDBOX_DEPLOYMENT = RecipePatch(
-    environment=sections.Environment(
-        task_sessions={
-            "factory_order": ["shellsim", "daytona", "docker", "local"],
-            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
-        }
-    )
-)
 
 _AGENTIC_RECIPE = RecipePatch(
     environment=sections.Environment(
@@ -61,7 +53,7 @@ def agentic_limits(
     return RecipePatch(
         environment=sections.Environment(
             task_sessions={
-                "daytona": {"ttl_minutes": (trial_timeout + 59) // 60},
+                "daytona": DaytonaLifetime.covering(trial_timeout).options(),
                 "task_spec": {
                     "session": {
                         "attempt_timeout": trial_timeout,
@@ -109,6 +101,20 @@ ROLLOUT_DEFAULT_LIMITS = agentic_limits(
 )
 
 
+# Every sandbox deployment declares a provider lifetime; a recipe's own limits replace these with its clocks.
+IMAGE_SANDBOX_DEPLOYMENT = RecipePatch(
+    environment=sections.Environment(
+        task_sessions={
+            "factory_order": ["shellsim", "daytona", "docker", "local"],
+            "daytona": {
+                "api_key_env": "DAYTONA_RL_API_KEY",
+                **DaytonaLifetime.covering(ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT).options(),
+            },
+        }
+    )
+)
+
+
 def _task_recipe(recipe: Recipe, *patches: RecipePatch, max_turns: int) -> Recipe:
     """Merge task settings into a recipe and set the turn limit of its context budget."""
     config = recipe.config
@@ -133,10 +139,11 @@ def agentic_preset(preset: Preset, *, name: str, limits: RecipePatch) -> Preset:
 
 
 TOOL_TURNS = 16
+# The shell-tool recipe declares no attempt clock, so it keeps the rollout attempt clock its tasks run under.
 _SHELL_TOOL_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            "daytona": {"ttl_minutes": 60},
+            "daytona": DaytonaLifetime.covering(ROLLOUT_DEFAULT_ATTEMPT_TIMEOUT).options(),
             "task_spec": {
                 "session": {"max_turns": TOOL_TURNS},
                 "task_machine": {

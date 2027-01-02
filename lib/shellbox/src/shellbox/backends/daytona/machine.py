@@ -53,6 +53,7 @@ from shellbox.backends.daytona.errors import (
     daytona_operation_failure,
     machine_errors,
 )
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.backends.daytona.process import DaytonaProcessSession
 from shellbox.backends.daytona.snapshot import (
     daytona_image,
@@ -88,8 +89,6 @@ from shellbox.process_session import finish_owned, own_cleanup
 from shellbox.task import MachineFactory
 from shellbox.transfer import upload_resource_archive
 
-DEFAULT_SANDBOX_TTL_MINUTES = 360
-DEFAULT_AUTO_STOP_MINUTES = 30
 DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
@@ -264,22 +263,6 @@ async def _provider_start_failure(
     ):
         return f"failed its build ({reason})"
     return None
-
-
-async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:
-    """Renew activity while the machine is open; running guest processes do not renew it."""
-    while True:
-        await sleep(interval)
-        try:
-            await sandbox.refresh_activity(request_timeout=INTERRUPT_TIMEOUT)
-        except DaytonaError as error:
-            logger.warning("Cannot renew Daytona sandbox activity: %s", error)
-
-
-async def _stop_keepalive(task: asyncio.Task[None]) -> None:
-    task.cancel()
-    with suppress(asyncio.CancelledError):
-        await task
 
 
 class _OpenEgress(Exception):
@@ -512,11 +495,13 @@ class DaytonaMachine(ProcessMachine):
         spec: MachineSpec,
         resources: AsyncExitStack,
         *,
+        lifetime: DaytonaLifetime,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
     ):
         self.sandbox = sandbox
         self.spec = spec
         self.resources = resources
+        self.lifetime = lifetime
         self.output_collection_timeout = output_collection_timeout
         self._closed = False
         # Why the machine closed itself, after which its sandbox is in an unknown state.
@@ -524,6 +509,8 @@ class DaytonaMachine(ProcessMachine):
         self._sessions: set[DaytonaProcessSession] = set()
         self._acquisitions: set[asyncio.Task[None]] = set()
         self._closing: asyncio.Task[None] | None = None
+        self._closing_owner: asyncio.Task[None] | None = None
+        self._renewal: asyncio.Task[None] | None = None
         self._user_switch_checked = False
 
     def _require_open(self) -> None:
@@ -535,8 +522,46 @@ class DaytonaMachine(ProcessMachine):
             raise MachineTerminated(f"The Daytona machine was closed after {self._lost!r}") from self._lost
         raise RuntimeError("Machine is closed")
 
+    def start_activity_renewal(self) -> None:
+        """Keep the running sandbox's provider activity fresh until the machine closes."""
+        if self._renewal is not None:
+            return
+        self._renewal = asyncio.create_task(self._renew_activity())
+        self.resources.push_async_callback(self._stop_renewal)
+
+    async def _stop_renewal(self) -> None:
+        """Stop renewal, unless the renewal task's own failure is what closes the machine."""
+        renewal = self._renewal
+        if renewal is None or renewal is self._closing_owner:
+            return
+        renewal.cancel()
+        with suppress(asyncio.CancelledError):
+            await renewal
+
+    async def _renew_activity(self) -> None:
+        """Renew the sandbox's activity while the machine is open; running guest processes do not renew it.
+
+        A renewal that the provider keeps refusing means the sandbox is being reclaimed mid-session, so the machine
+        closes itself after the retries expire instead of leaving a command to fail against a stopped sandbox.
+        """
+        try:
+            while True:
+                await sleep(self.lifetime.activity_renewal_seconds)
+                await retry_transient(
+                    lambda: self.sandbox.refresh_activity(request_timeout=INTERRUPT_TIMEOUT),
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            failure = MachineTerminated(f"Cannot renew the activity of Daytona sandbox {self.sandbox.id}: {error}")
+            try:
+                await self._close_after(failure)
+            except Exception as cleanup_error:
+                failure.add_note(f"Daytona cleanup after a failed activity renewal also failed: {cleanup_error!r}")
+
     async def _close_after(self, failure: BaseException) -> None:
         self._lost = self._lost or failure
+        self._closing_owner = self._closing_owner or asyncio.current_task()
         await self._close_owned()
 
     async def _control(self, script: str):
@@ -1095,21 +1120,17 @@ class DaytonaMachineFactory(MachineFactory):
 
     def __init__(
         self,
+        lifetime: DaytonaLifetime,
         client_factory: Callable[[], AsyncDaytona] | None = AsyncDaytona,
         *,
-        ttl_minutes: int = DEFAULT_SANDBOX_TTL_MINUTES,
-        auto_stop_interval: int = DEFAULT_AUTO_STOP_MINUTES,
         labels: Mapping[str, str] | None = None,
         create_timeout: float = 600,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
         network_policy: DaytonaNetworkPolicy | None = None,
         image_build: DaytonaImageBuild = DaytonaImageBuild.SNAPSHOT,
     ):
-        if auto_stop_interval < 0:
-            raise ValueError("Daytona auto-stop interval must be nonnegative")
+        self.lifetime = lifetime
         self.client_factory = client_factory
-        self.ttl_minutes = ttl_minutes
-        self.auto_stop_interval = auto_stop_interval
         self.labels = {"owner": "shellbox", **(labels or {})}
         self.create_timeout = create_timeout
         self.output_collection_timeout = output_collection_timeout
@@ -1192,8 +1213,8 @@ class DaytonaMachineFactory(MachineFactory):
         started = time.monotonic()
         network = self._network_parameters(spec)
         loop = asyncio.get_running_loop()
-        async with AsyncExitStack() as lifetime:
-            client = await lifetime.enter_async_context(_open_client(self._clients()))
+        async with AsyncExitStack() as resources:
+            client = await resources.enter_async_context(_open_client(self._clients()))
             async with asyncio.timeout_at(deadline), AsyncExitStack() as build:
                 source = build.enter_context(stage_image(self._check_spec(spec)))
                 request = snapshot_request_for_spec(replace(spec, source=source))
@@ -1203,9 +1224,9 @@ class DaytonaMachineFactory(MachineFactory):
                     os_user="root",
                     env_vars=spec.env,
                     **network,
-                    ttl_minutes=self.ttl_minutes,
-                    auto_stop_interval=self.auto_stop_interval,
-                    auto_delete_interval=0,
+                    ttl_minutes=self.lifetime.ttl_minutes,
+                    auto_stop_interval=self.lifetime.auto_stop_minutes,
+                    auto_delete_interval=self.lifetime.auto_delete_minutes,
                     labels=dict(self.labels),
                 )
                 snapshot_name = None
@@ -1227,11 +1248,11 @@ class DaytonaMachineFactory(MachineFactory):
                     delete_timeout = max(INTERRUPT_TIMEOUT, remaining) if wait else None
                     await _delete_named_sandbox(client, name, wait=wait, timeout=delete_timeout)
 
-                lifetime.push_async_callback(cleanup)
+                resources.push_async_callback(cleanup)
                 try:
                     sandbox = await _create_sandbox(client, params, timeout=timeout)
                 except (ConnectionError, DaytonaError) as error:
-                    # A create that lost its answer may still own a sandbox. The lifetime stack
+                    # A create that lost its answer may still own a sandbox. The resource stack
                     # must finish deleting it by name before Shellbox sees a startup refusal.
                     provider_error = error if isinstance(error, DaytonaError) else error.__cause__
                     if isinstance(provider_error, DaytonaError):
@@ -1241,9 +1262,6 @@ class DaytonaMachineFactory(MachineFactory):
                         if failure.retry_disposition is RetryDisposition.TRANSIENT:
                             raise MachineStartupRefused("Daytona sandbox creation failed", failure=failure) from error
                     raise
-            if self.auto_stop_interval:
-                keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
-                lifetime.push_async_callback(_stop_keepalive, keepalive)
             try:
                 async with machine_errors("start", sandbox):
                     async with asyncio.timeout_at(deadline):
@@ -1258,7 +1276,8 @@ class DaytonaMachineFactory(MachineFactory):
                     machine = DaytonaMachine(
                         sandbox,
                         effective_spec,
-                        lifetime,
+                        resources,
+                        lifetime=self.lifetime,
                         output_collection_timeout=self.output_collection_timeout,
                     )
                     if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
@@ -1268,5 +1287,6 @@ class DaytonaMachineFactory(MachineFactory):
                 raise ConnectionError(
                     f"Daytona sandbox {sandbox.id} did not answer before its startup deadline"
                 ) from error
-            machine.resources = lifetime.pop_all()
+            machine.resources = resources.pop_all()
+            machine.start_activity_renewal()
             return machine

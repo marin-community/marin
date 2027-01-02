@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rigging.secrets import require_secret
 
 from shellbox.backends.daytona.connection import DaytonaConnection
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.backends.local.machine import LocalImageMode, LocalMachineFactory
@@ -33,12 +34,22 @@ class _DaytonaOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     api_key_env: str | None = None
-    ttl_minutes: int | None = None
+    ttl_minutes: int = Field(gt=0)
+    auto_stop_minutes: int = Field(gt=0)
+    auto_delete_minutes: int = Field(gt=0)
     image_build: str = "snapshot"
     client_factory: Callable[[], object] | None = None
     create_timeout: float | None = None
     output_collection_timeout: float | None = None
     network_policy: dict[str, str] | None = None
+
+    def lifetime(self) -> DaytonaLifetime:
+        """The provider lifetime the caller derived from its own trial, agent, or tool clock."""
+        return DaytonaLifetime(
+            ttl_minutes=self.ttl_minutes,
+            auto_stop_minutes=self.auto_stop_minutes,
+            auto_delete_minutes=self.auto_delete_minutes,
+        )
 
     def credential_name(self) -> str | None:
         """Return the secret name, or None when a client factory supplies the connection."""
@@ -131,7 +142,6 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
     from daytona import AsyncDaytona  # noqa: PLC0415
 
     from shellbox.backends.daytona.machine import (  # noqa: PLC0415
-        DEFAULT_SANDBOX_TTL_MINUTES,
         DaytonaImageBuild,
         DaytonaMachineFactory,
         DaytonaNetworkPolicy,
@@ -146,9 +156,9 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
 
     client_factory = settings.client_factory if credential is None else lambda: connect(credential)()
     return DaytonaMachineFactory(
+        settings.lifetime(),
         client_factory=cast(Callable[[], AsyncDaytona] | None, client_factory),
         image_build=DaytonaImageBuild(settings.image_build),
-        ttl_minutes=DEFAULT_SANDBOX_TTL_MINUTES if settings.ttl_minutes is None else settings.ttl_minutes,
         network_policy=(
             DaytonaNetworkPolicy.from_config(settings.network_policy) if settings.network_policy is not None else None
         ),

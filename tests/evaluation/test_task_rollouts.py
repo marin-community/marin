@@ -65,6 +65,7 @@ from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import LikelihoodScore, VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
+from shellbox.backends.daytona.lifetime import DaytonaLifetime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
@@ -2185,7 +2186,8 @@ async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
             sandbox = SimpleNamespace(
                 id="sandbox", state=daytona.SandboxState.STARTED, process=Toolbox(), refresh_data=refresh_data
             )
-            return daytona_machine.DaytonaMachine(sandbox, spec, AsyncExitStack())
+            lifetime = DaytonaLifetime(ttl_minutes=120, auto_stop_minutes=60, auto_delete_minutes=30)
+            return daytona_machine.DaytonaMachine(sandbox, spec, AsyncExitStack(), lifetime=lifetime)
 
     episodes = []
 
@@ -2237,7 +2239,8 @@ async def test_a_stored_daytona_failure_keeps_its_request_sandbox_phase_and_elap
             sandbox = SimpleNamespace(
                 id="sandbox-1", state=daytona.SandboxState.STARTED, process=Toolbox(), refresh_data=refresh_data
             )
-            return daytona_machine.DaytonaMachine(sandbox, spec, AsyncExitStack())
+            lifetime = DaytonaLifetime(ttl_minutes=120, auto_stop_minutes=60, auto_delete_minutes=30)
+            return daytona_machine.DaytonaMachine(sandbox, spec, AsyncExitStack(), lifetime=lifetime)
 
     async def run_pi(context, complete):
         await context.machine.run(Command(("ls",)))

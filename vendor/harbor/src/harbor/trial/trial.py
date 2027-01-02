@@ -1037,6 +1037,7 @@ class Trial(ABC):
             mounts=self._verifier_env_mounts(env_config),
             host_capabilities=self.host_capabilities,
             guest_environment=self.guest_environment,
+            sandbox_clock_sec=self._sandbox_clock_sec(),
         )
         primary: BaseException | None = None
         try:
@@ -1220,6 +1221,7 @@ class Trial(ABC):
             mounts=self._agent_env_mounts,
             host_capabilities=self.host_capabilities,
             guest_environment=self.guest_environment,
+            sandbox_clock_sec=self._sandbox_clock_sec(),
         )
         if self.agent_environment.capabilities.mounted:
             self.paths.chmod_dir()
@@ -1229,6 +1231,18 @@ class Trial(ABC):
             artifacts=[*self.task.config.artifacts, *self.config.artifacts],
             logger=self.logger,
         )
+
+    def _sandbox_clock_sec(self) -> float | None:
+        """The clock that bounds one attempt, for a provider that caps its own sandbox lifetime."""
+        timeouts = self._resolved_timeouts()
+        phases = (timeouts.agent, timeouts.verifier, timeouts.agent_setup, timeouts.environment_build)
+        if timeouts.trial_attempt is not None:
+            clock = timeouts.trial_attempt
+        elif all(value is not None for value in phases):
+            clock = sum(value for value in phases if value is not None)
+        else:
+            return None
+        return clock + (timeouts.trial_cleanup_grace or 0)
 
     def _init_timeouts(self) -> None:
         self._agent_timeout_sec = self._compute_agent_timeout_sec()
