@@ -296,6 +296,7 @@ class SourceOrigin(StrEnum):
     REASONING_CORE = "reasoning-core"
     TRL_LAB = "trl-lab"
     DEEPAUTONOMY = "DeepAutonomy"
+    XLANGAI = "xlangai"
     OPENENV = "OpenEnv"
     TMAXXX = "TMaxxx"
     CHARLIE314159 = "charlie314159"

@@ -13,6 +13,7 @@ from experiments.post_training.task_curation.datasets import (
     campaign_releases,
     compact_bench,
     crosscode_python,
+    cua_gym,
     decompile_eval,
     deepcoder_preview,
     deepmath,
@@ -34,14 +35,12 @@ from experiments.post_training.task_curation.datasets import (
     litecoder,
     litmus_v03,
     mcp_atlas_easy,
-    mmcircuiteval,
     nemo_mcqa,
     nemo_structured,
     nemo_tool_calls,
     nemotron_math_proofs,
     nemotron_terminal,
     officerl_500,
-    openenv,
     openresearcher_retained,
     pascal_dialects,
     pdbthink_rl,
@@ -82,7 +81,6 @@ from experiments.post_training.task_curation.datasets import (
     terminus_pivot,
     terminus_pivot_v2,
     thoughtcrime,
-    tmax_harbor,
     ultracyber,
     ultradata_rl_2609,
     unconverted,
@@ -105,12 +103,8 @@ from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal impo
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
 from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc_ordinality
-from experiments.post_training.task_curation.datasets.lean import formalverse as lean_formalverse
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
-from experiments.post_training.task_curation.datasets.lean import lean_arena as lean_arena
-from experiments.post_training.task_curation.datasets.lean import nemotron_lean_v4 as lean_nemotron_lean_v4
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
-from experiments.post_training.task_curation.datasets.lean import openai_math as lean_openai_math
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
@@ -200,10 +194,6 @@ def all_sources() -> dict[str, RlDataSource]:
         *physical_engineerings_last_exam.sources(),
         *lean_numina.sources(),
         *lean_goedel_prover_v3.sources(),
-        *lean_openai_math.sources(),
-        *lean_arena.sources(),
-        *lean_nemotron_lean_v4.sources(),
-        *lean_formalverse.sources(),
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),
@@ -224,9 +214,6 @@ def all_sources() -> dict[str, RlDataSource]:
         *harbor_cohorts.sources(),
         *terminal_p1.sources(),
         *nemotron_terminal.sources(),
-        *tmax_harbor.sources(),
-        *openenv.sources(),
-        *mmcircuiteval.sources(),
         litecoder.source(),
         terminal_lego.source(),
         *terminalhorizon.sources(),
@@ -266,6 +253,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *six_gym_sqlite.sources(),
         *rustevo2.sources(),
         *sciencecua.sources(),
+        *cua_gym.sources(),
         *pascal_dialects.sources(),
         *spreadsheet_rl.sources(),
         *nemo_tool_calls.sources(),
