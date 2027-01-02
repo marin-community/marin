@@ -55,10 +55,11 @@ dependency graph.
 ## Step 2: Choose a model configuration
 
 ```python
-from levanter.models.llama import LlamaConfig
+from levanter.models.llama_native import NativeLlamaConfig
+from experiments.llama_tokenizer import llama3_tokenizer_vocab_size
 
-# A tiny Llama for fast local testing.
-llama_nano = LlamaConfig(
+llama_nano = NativeLlamaConfig(
+    vocab_size=llama3_tokenizer_vocab_size,
     max_seq_len=512,
     hidden_dim=32,
     intermediate_dim=128,
@@ -68,12 +69,9 @@ llama_nano = LlamaConfig(
 )
 ```
 
-The `llama_nano` configuration from `experiments/llama.py` defines a model with the same
-shape, pre-tuned for CPU runs. You can import it directly:
-
-```python
-from experiments.llama import llama_nano
-```
+Marin's tokenizer reuses the Llama 3 vocabulary slots. The native model takes
+the vocabulary size explicitly. You can also import this configuration directly
+with `from experiments.tutorials.train_tiny_model import llama_nano`.
 
 ## Step 3: Assemble the training run
 

@@ -20,7 +20,7 @@ selecting on the held-out loss:
 Run it against a cluster (with ``MARIN_PREFIX`` pointing at a bucket co-regional with
 ``RESOURCES``)::
 
-    python -m experiments.tutorials.train_tiny_sweep
+    uv run --extra named python -m experiments.tutorials.train_tiny_sweep
 """
 
 from fray.cluster import ResourceConfig

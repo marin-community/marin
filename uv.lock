@@ -4682,7 +4682,6 @@ vizier = [
 dev = [
     { name = "click" },
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
-    { name = "marin-levanter", extra = ["serve"] },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "mkdocs" },
     { name = "mkdocs-git-authors-plugin" },
@@ -4729,6 +4728,18 @@ lint = [
 test = [
     { name = "cloud-sql-python-connector", extra = ["pg8000"] },
     { name = "marin-levanter", extra = ["serve"] },
+    { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
+    { name = "plotly" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-json-report" },
+    { name = "pytest-timeout" },
+    { name = "pytest-xdist" },
+    { name = "scikit-learn" },
+    { name = "universal-pathlib" },
+]
+test-tools = [
+    { name = "cloud-sql-python-connector", extra = ["pg8000"] },
     { name = "marin-verifyit", extra = ["math", "reasoning-gym", "schema"] },
     { name = "plotly" },
     { name = "pytest" },
@@ -4828,7 +4839,6 @@ provides-extras = ["named", "serve", "gpu", "tpu", "cpu", "rocm", "vizier", "ded
 dev = [
     { name = "click", specifier = ">=8.0" },
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
-    { name = "marin-levanter", extras = ["serve"], editable = "lib/levanter" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "mkdocs", specifier = ">=1.5.0" },
     { name = "mkdocs-git-authors-plugin", specifier = ">=0.9.0" },
@@ -4875,6 +4885,18 @@ lint = [
 test = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
     { name = "marin-levanter", extras = ["serve"], editable = "lib/levanter" },
+    { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
+    { name = "plotly" },
+    { name = "pytest", specifier = ">=8.3.2" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-json-report", specifier = ">=1.5" },
+    { name = "pytest-timeout" },
+    { name = "pytest-xdist" },
+    { name = "scikit-learn" },
+    { name = "universal-pathlib" },
+]
+test-tools = [
+    { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
     { name = "marin-verifyit", extras = ["math", "reasoning-gym", "schema"], editable = "lib/verifyit" },
     { name = "plotly" },
     { name = "pytest", specifier = ">=8.3.2" },
@@ -5656,7 +5678,6 @@ tpu = [
 [package.dev-dependencies]
 dev = [
     { name = "click" },
-    { name = "marin-haliax" },
     { name = "matplotlib" },
     { name = "prompt-toolkit" },
     { name = "pygments" },
@@ -5785,7 +5806,6 @@ provides-extras = ["named", "gpu", "deepep", "tpu", "rocm", "torch-test", "profi
 [package.metadata.requires-dev]
 dev = [
     { name = "click", specifier = ">=8.0.0" },
-    { name = "marin-haliax", editable = "lib/haliax" },
     { name = "matplotlib", specifier = ">=3.7.0" },
     { name = "prompt-toolkit", specifier = ">=3.0.0" },
     { name = "pygments" },
@@ -6093,11 +6113,6 @@ serve = [
     { name = "marin-core", extra = ["serve"] },
 ]
 
-[package.dev-dependencies]
-dev = [
-    { name = "marin-haliax" },
-]
-
 [package.metadata]
 requires-dist = [
     { name = "cloud-sql-python-connector", extras = ["pg8000"], specifier = ">=1.9" },
@@ -6135,7 +6150,7 @@ requires-dist = [
 provides-extras = ["named", "serve", "pipeline"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "marin-haliax", editable = "lib/haliax" }]
+dev = []
 
 [[package]]
 name = "marin-shellbox"

@@ -59,7 +59,8 @@ fast-track = "experiments.grug.fast_track.launch:main"
 data-belay = "experiments.data_belay.__main__:cli"
 
 [dependency-groups]
-dev = ["marin-haliax"]
+# Keep explicit --group dev and --no-group dev workspace commands valid.
+dev = []
 
 [project.optional-dependencies]
 named = ["marin-core[named]"]

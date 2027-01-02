@@ -19,6 +19,7 @@ versions — they are shared caches that should not rebuild on a mutable version
 
 import click
 from fray.types import ANY_REGION, ResourceConfig
+from levanter.models.llama_native import NativeLlamaConfig
 from levanter.optim.config import AdamConfig
 from marin.execution.lazy import ArtifactStep
 from marin.experiment.cli import build_options
@@ -27,8 +28,27 @@ from marin.experiment.train import train_lm
 from marin.processing.tokenize.tokenize import TokenizedCache
 from marin.training.training import LevanterCheckpoint
 
-from experiments.llama import llama_150m, llama_nano
+from experiments.llama_tokenizer import llama3_tokenizer_vocab_size
 from experiments.marin_tokenizer import marin_tokenizer
+
+llama_nano = NativeLlamaConfig(
+    vocab_size=llama3_tokenizer_vocab_size,
+    max_seq_len=512,
+    hidden_dim=32,
+    intermediate_dim=128,
+    num_heads=2,
+    num_kv_heads=2,
+    num_layers=2,
+)
+llama_150m = NativeLlamaConfig(
+    vocab_size=llama3_tokenizer_vocab_size,
+    max_seq_len=1024,
+    hidden_dim=512,
+    intermediate_dim=1792,
+    num_heads=8,
+    num_kv_heads=8,
+    num_layers=6,
+)
 
 # Each device is one accelerator the same recipe runs on: its resources and a batch size
 # that fits. Adding a device is one entry here, not a new file.
@@ -88,10 +108,10 @@ def build(*, device: str, data: str) -> ArtifactStep[LevanterCheckpoint]:
     resources, batch_size = DEVICES[device]
     model = llama_150m if data == "fineweb-edu" else llama_nano
     return train_lm(
-        name=f"checkpoints/tiny-{data}-{device}",
+        name=f"checkpoints/tiny-native-{data}-{device}",
         # A run without an explicit id takes the last segment of its output path, which is the
         # version: every tutorial run would report into one W&B run named "dev".
-        run_id=f"tiny-{data}-{device}",
+        run_id=f"tiny-native-{data}-{device}",
         model=model,
         optimizer=AdamConfig(learning_rate=6e-4, weight_decay=0.1),
         datasets={dataset(data): 1.0},

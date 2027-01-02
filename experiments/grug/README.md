@@ -14,7 +14,7 @@ JAX_NUM_CPU_DEVICES=2 .venv-grug/bin/python -m experiments.grug.check_array_trai
 ```
 
 For launch recipes that import Marin's dataset catalog, sync the workspace root
-with `uv sync --locked --no-dev`. Add `--extra named` for models and Hugging Face
+with `uv sync --locked`. Add `--extra named` for models and Hugging Face
 converters that use named axes, or `--extra serve` for Levanter serving.
 
 ## Directory layout
