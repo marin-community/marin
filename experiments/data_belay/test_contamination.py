@@ -28,22 +28,28 @@ from experiments.datasets.uncheatable import UNCHEATABLE_SUBSETS
 LEVANTER_TESTS = Path(__file__).resolve().parents[2] / "lib" / "levanter" / "tests"
 
 SCORED_ROWS = {
-    "math500": [
-        {"unique_id": "algebra/1", "problem": r"Find $\cos x$.", "level": 5},
-        {"unique_id": "algebra/2", "problem": "What is $1 + 1$?", "level": 1},
-    ],
-    "mmlu_pro": [
-        {"question_id": 7, "question": "Which gas?", "options": ["Oxygen", "Carbon\ndioxide"]},
-        {"question_id": 8, "question": "Which gas?", "options": ["Helium", "Nitrogen"]},
-    ],
+    "math500": {
+        0: {"unique_id": "algebra/1", "problem": r"Find $\cos x$.", "level": 5},
+        1: {"unique_id": "algebra/2", "problem": "What is $1 + 1$?", "level": 1},
+    },
+    "mmlu_pro": {
+        0: {"question_id": 7, "question": "Which gas?", "options": ["Oxygen", "Carbon\ndioxide"]},
+        1: {"question_id": 8, "question": "Which gas?", "options": ["Helium", "Nitrogen"]},
+    },
+    "trivia_qa": {1: {"question": "Who wrote Emma?"}, 3: {"question": "Who wrote Emma?"}},
 }
 
 
 def items() -> list[Item]:
-    """The same scored rows in each lm-eval format, with two unscored rows."""
+    """Scored rows and unscored alternatives in the catalog formats."""
     return [
         *(Item(f"{name}-0", name, "") for name in ("piqa", "gsm8k", "humaneval")),
         *(Item(f"uncheatable-{name}-0", f"uncheatable-{name}", "") for name in UNCHEATABLE_SUBSETS),
+        *(Item(f"triviaqa-validation-{i}", "triviaqa", "Question: Who wrote Emma??\nAnswer:") for i in (3, 0, 1)),
+        Item("truth1", "truthfulqa_mc1", ""),
+        Item("truth2", "truthfulqa_mc2", ""),
+        Item("truth_gen", "truthfulqa_gen", ""),
+        Item("wino", "winogrande", ""),
         Item("h1", "hendrycks_math_algebra", "Problem: Find $\\cos x$.\nAnswer:"),
         Item("h2", "hendrycks_math_algebra", "Problem: What is $1 + 1$?\nAnswer:"),
         Item("outside", "hendrycks_math_algebra", "Problem: Find $\\tan x$.\nAnswer:"),
@@ -94,17 +100,43 @@ def test_groups_count_only_the_items_data_belay_scores():
         "code": 0,
     }
     assert groups["knowledge"].marked_fraction == pytest.approx(1 / 3)
-    assert groups["knowledge"].uncovered == ("trivia_qa", "truthful_qa")
+    assert groups["knowledge"].uncovered == ()
+    assert groups["commonsense"].uncovered == ()
     assert groups["paloma"].covered == ()
 
 
-def test_an_item_table_without_a_mapped_eval_fails_instead_of_reading_clean():
-    without_piqa = [item for item in items() if item.eval != "piqa"]
-    with pytest.raises(ValueError, match="piqa"):
-        scored_items(without_piqa, SCORED_ROWS)
+def test_v7_counts_only_sampled_trivia_rows_and_the_scored_truthfulqa_format():
+    scored = scored_items(items(), SCORED_ROWS)
+    matched = [
+        ["triviaqa-validation-0"],
+        ["triviaqa-validation-1", "triviaqa-validation-3"],
+        ["truth1", "wino"],
+        ["truth2", "truth_gen"],
+    ]
+    report = report_marks(matched, scored, documents=len(matched), marks_dir="marks")
+    groups = {group.group: group for group in report.groups}
+    assert report.marked_documents == 4
+    assert groups["knowledge"].marked_documents == 2
+    assert groups["commonsense"].marked_documents == 1
+    assert {key for key, name in scored.items() if name == "trivia_qa"} == {
+        "triviaqa-validation-1",
+        "triviaqa-validation-3",
+    }
 
 
-@pytest.mark.parametrize("missing", ["h1", "m1", "hard", "lb7", "bio7"])
+def test_triviaqa_rejects_a_different_prompt_at_a_sampled_index():
+    rows = {**SCORED_ROWS, "trivia_qa": {1: {"question": "Who wrote Hamlet?"}}}
+    with pytest.raises(ValueError, match="triviaqa-validation-1"):
+        scored_items(items(), rows)
+
+
+@pytest.mark.parametrize("missing", ["piqa", "truthfulqa_mc1", "winogrande"])
+def test_an_item_table_without_a_mapped_eval_fails_instead_of_reading_clean(missing):
+    with pytest.raises(ValueError, match=missing):
+        scored_items([item for item in items() if item.eval != missing], SCORED_ROWS)
+
+
+@pytest.mark.parametrize("missing", ["h1", "m1", "hard", "lb7", "bio7", "triviaqa-validation-1"])
 def test_another_format_or_the_same_question_with_other_options_cannot_replace_a_row(missing):
     with pytest.raises(ValueError):
         scored_items([item for item in items() if item.id != missing], SCORED_ROWS)
