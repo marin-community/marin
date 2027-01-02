@@ -27,17 +27,19 @@ from urllib.parse import unquote, urlparse
 
 import yaml
 from finestore.rl.run_records import run_records_root
+from iris.cli.connect import rpc_client
 from iris.client.client import Job
-from iris.cluster.client.job_info import get_job_info
+from iris.cluster.client.job_info import JobInfo, get_job_info
 from iris.cluster.constraints import Constraint, infer_preemptible_constraint
 from iris.cluster.platforms.k8s.coreweave_topology import gpu_gang_coscheduling_level
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
 from iris.cluster.types import CoschedulingConfig, ResourceSpec, gpu_device
 from iris.resources.state import JobState
-from iris.rpc import job_pb2
+from iris.rpc import controller_pb2, job_pb2
 from omegaconf import DictConfig, OmegaConf
 from rigging.config_discovery import find_project_root
 from rigging.redaction import is_credential_env_var, redact_string
-from rigging.secrets import get_secret, list_secret_names
+from rigging.secrets import SecretBehavior, get_secret, list_secret_names, openbao_managed_secret_names
 
 from cloud.iris.launch_config import SubmissionMode, derive_launch_topology, load_launch_config
 from cloud.iris.launch import LaunchOutcome
@@ -592,7 +594,7 @@ def _task_environment(extra: DictConfig) -> dict[str, str]:
     return out
 
 
-def config_task_settings(config: DictConfig) -> TaskSettings:
+def config_task_settings(config: DictConfig, *, openbao_names: frozenset[str] = frozenset()) -> TaskSettings:
     """Resolve the task environment and the destinations its backends need."""
     out = _task_environment(config.runtime.task_env)
     if config.runtime.entrypoint == CHECKPOINT_EXPORT_ENTRYPOINT:
@@ -613,6 +615,10 @@ def config_task_settings(config: DictConfig) -> TaskSettings:
         domains.append(host)
     secrets = {}
     for name in credential_names:
+        if openbao_names:
+            if name not in openbao_names:
+                raise ValueError(f"Required credential is missing from OpenBao references: {name}")
+            continue
         value = get_secret(name)
         if not value:
             raise ValueError(f"Missing credential: {name}")
@@ -659,9 +665,23 @@ def build_config_task_command(args: SimpleNamespace) -> list[str]:
     ]
 
 
+def _parent_openbao_refs(parent: JobInfo) -> tuple[str, ...]:
+    if IRIS_ENABLE_INSECURE_SECRET_ENV in parent.env:
+        raise ValueError("The parent of an OpenBao-backed launch must omit the insecure-secret opt-in")
+    if parent.controller_address is None:
+        raise ValueError("An OpenBao-backed launch requires the parent controller address")
+    with rpc_client(parent.controller_address, parent.credentials) as controller:
+        status = controller.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=parent.job_id.to_wire()))
+    refs = tuple(status.request.environment.secret_refs)
+    if not refs:
+        raise ValueError("The parent of an OpenBao-backed launch must declare secret references")
+    return refs
+
+
 def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ...] = ()) -> LaunchOutcome:
     """Submit a resolved launch config and, unless detached, wait for its terminal state."""
-    if get_job_info() is not None and (args.target_cluster or args.parent_cluster_config):
+    parent = get_job_info()
+    if parent is not None and (args.target_cluster or args.parent_cluster_config):
         print(
             f"[rl-iris] In-task launch: ignoring target_cluster={args.target_cluster!r} and "
             f"parent_cluster_config={args.parent_cluster_config!r}. Child jobs run on the "
@@ -673,7 +693,8 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     if not args.job_name:
         args.job_name = f"rl-iris-{time.strftime('%Y%m%d-%H%M%S')}"
 
-    task_settings = config_task_settings(args.config)
+    openbao_names = openbao_managed_secret_names() if parent is not None else frozenset()
+    task_settings = config_task_settings(args.config, openbao_names=openbao_names)
     config_extra_env = task_settings.environment
     command = build_config_task_command(args)
 
@@ -809,16 +830,26 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
     if args.rendezvous_dir:
         env_vars["OT_AGENT_IRIS_RENDEZVOUS_DIR"] = args.rendezvous_dir
     secrets = dict(task_settings.secrets)
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
-        if value := get_secret(name):
-            secrets[name] = value
-    mounted = list_secret_names()
+    secret_refs: tuple[str, ...] = ()
+    secret_behavior = SecretBehavior.INHERIT
+    if parent is not None and openbao_names:
+        secret_refs = _parent_openbao_refs(parent)
+        secret_behavior = SecretBehavior.ISOLATE
+    else:
+        for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "TOGETHER_API_KEY"):
+            if value := get_secret(name):
+                secrets[name] = value
+    mounted = openbao_names or list_secret_names()
     for name, value in _forwarded_environment(forward_env).items():
         if name in mounted or name in secrets or is_credential_env_var(name, value):
+            if secret_refs:
+                raise ValueError(f"Pass {name} through an OpenBao secret reference")
             secrets[name] = value
         else:
             env_vars[name] = value
     env_vars.update(wandb_launch_environment(entity=args.wandb_entity))
+    if secret_refs and IRIS_ENABLE_INSECURE_SECRET_ENV in env_vars:
+        raise ValueError("An OpenBao-backed launch must omit the insecure-secret opt-in")
     with submission_client(args.cluster_config, args.target_cluster, args.parent_cluster_config, workspace) as (
         client,
         cluster_pin,
@@ -835,6 +866,8 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
             environment=EnvironmentSpec(
                 env_vars=env_vars,
                 secrets=secrets,
+                secret_refs=secret_refs,
+                secret_behavior=secret_behavior,
                 extras=["gpu"],
                 setup_scripts=[task_setup_command(args.runtime_profile)],
             ),

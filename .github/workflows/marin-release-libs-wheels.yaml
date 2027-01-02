@@ -135,6 +135,7 @@ jobs:
 
   build:
     needs: plan
+    if: needs.plan.outputs.packages != '[]'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.build_matrix) }}

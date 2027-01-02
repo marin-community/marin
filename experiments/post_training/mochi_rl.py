@@ -330,6 +330,7 @@ _TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", lim
 
 _CALIBFORGE_FAMILY = "calibforge"
 _SWE_REBENCH_FAMILY = "swe_rebench"
+_SYSTEMVERILOG_FAMILY = "systemverilog"
 # Families whose rows may download dependencies during setup before the actor goes offline.
 _ONLINE_SETUP_FAMILIES = (_CALIBFORGE_FAMILY, _SWE_REBENCH_FAMILY)
 # Prompt groups per update for each Big Mochi selection family; they sum to train_batch_size.
@@ -426,6 +427,89 @@ _BIG_MOCHI = _mochi_agentic_preset(
     calibforge_session=_CalibforgeSession(total_turn_timeout=45 * 60, attempt_timeout=60 * 60),
 )
 
+_SFT2_TASK_SET = "mochi-sft2-rl"
+# Dataset labels in the locked TaskSpecs. These select runtime behavior by source dataset.
+_SFT2_FILE_TASK_DATASETS = (
+    "Goedel v3",
+    *(
+        f"s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222/"
+        f"seed_tasks.filtered.mode.graded.all.v{version}.parquet"
+        for version in (14, 18, 19, 21, 24)
+    ),
+)
+_SFT2_FILE_TASK_MAX_TOKENS = 32_768
+_SFT2_GROUPS = {
+    _CALIBFORGE_FAMILY: 10,
+    "goedel": 10,
+    "polaris": 14,
+    "reasoning_gym": 10,
+    _SWE_REBENCH_FAMILY: 10,
+    _SYSTEMVERILOG_FAMILY: 10,
+}
+_SFT2_BATCH_SIZE = sum(_SFT2_GROUPS.values())
+_SFT2_R9_RECIPE = replace(
+    _BIG_MOCHI.recipe,
+    layout=replace(
+        _BIG_MOCHI.recipe.layout,
+        priority="batch",
+        workload=_BIG_MOCHI.recipe.layout.workload.with_batches(
+            {"train_batch_size": _SFT2_BATCH_SIZE, "policy_mini_batch_size": _SFT2_BATCH_SIZE}
+        ),
+    ),
+    config=_BIG_MOCHI.recipe.config.merge(
+        RecipePatch(
+            environment=sections.Environment(
+                task_sessions={
+                    "task_spec": {
+                        "online_setup_families": [*_ONLINE_SETUP_FAMILIES, _SYSTEMVERILOG_FAMILY],
+                        "by_dataset": {
+                            dataset: {"max_tokens": _SFT2_FILE_TASK_MAX_TOKENS} for dataset in _SFT2_FILE_TASK_DATASETS
+                        },
+                        "by_family": {
+                            family: {
+                                "workspace_shell": True,
+                                "session": {
+                                    "shell_tool": {"name": "bash"},
+                                    "max_turns": _BIG_MOCHI.recipe.config.context_budget.max_turns,
+                                },
+                            }
+                            for family in ("goedel", _SYSTEMVERILOG_FAMILY)
+                        },
+                    }
+                }
+            ),
+            trainer=sections.Trainer(
+                rollout_buffer=sections.RolloutBuffer(batch_policy="rolling"),
+                policy=sections.Policy(
+                    megatron_config=sections.PolicyMegatronConfig(
+                        offload_master_weights_during_backward=True,
+                        trim_pinned_host_cache_after_update=True,
+                    )
+                ),
+            ),
+        )
+    ),
+)
+_SFT2_R9 = replace(
+    _BIG_MOCHI.with_updates(50),
+    name="mochi-sft2-rl-r9",
+    model=replace(
+        _MODEL,
+        step=ArtifactStep.adopt(
+            "models/mochi-sft2/ricardo-lean-repair-books/step-404731",
+            "2026.12.21",
+            "s3://marin-us-east-08a/marin/models/mochi-sft2/ricardo-lean-repair-books/step-404731/hf",
+            read_only=True,
+        ),
+    ),
+    default_export_marker="model.safetensors.index.json",
+    tasks=task_set_ref(_SFT2_TASK_SET),
+    recipe=_SFT2_R9_RECIPE,
+    rack_recipes={_BIG_MOCHI_DEFAULT_RACKS: _SFT2_R9_RECIPE},
+    batch_mix=BatchMix({family: Fraction(groups, _SFT2_BATCH_SIZE) for family, groups in _SFT2_GROUPS.items()}),
+    checkpoint_every=1,
+)
+
 _RL_ABLATIONS_MOCHI_DEFAULT_NAME = "rl-ablations-mochi-default"
 _RL_ABLATIONS_MOCHI_DEFAULT = _mochi_agentic_preset(
     _BIG_MOCHI_CORE,
@@ -443,6 +527,7 @@ MOCHI = ModelPresets(
     model="mochi",
     presets=(
         _BIG_MOCHI,
+        _SFT2_R9,
         _RL_ABLATIONS_MOCHI_DEFAULT,
         _SPEED_MEDIUM,
         _LEARNING_MEDIUM,

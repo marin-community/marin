@@ -363,8 +363,10 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
         path = f"{FAMILY_ROLLOUT_OVERRIDES}[{family!r}]"
         if not isinstance(family, str) or not family or not isinstance(settings, Mapping):
             raise ValueError(f"{path} must name a selection family and map its settings")
-        if unknown := set(settings) - {"session", "task_machine"}:
+        if unknown := set(settings) - {"session", "task_machine", "workspace_shell"}:
             raise ValueError(f"{path} sets unknown sections: {', '.join(sorted(unknown))}")
+        if type(settings.get("workspace_shell", False)) is not bool:
+            raise ValueError(f"{path}.workspace_shell must be a boolean")
 
     if cfg.generator.max_turns == 1:
         assert cfg.generator.max_input_length == cfg.trainer.max_prompt_length, (

@@ -4,15 +4,18 @@
 import base64
 import hashlib
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 from iris.client.client import IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, get_job_info, set_job_info
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY
+from iris.cluster.secrets import IRIS_ENABLE_INSECURE_SECRET_ENV
 from iris.cluster.types import JobName
-from iris.rpc import controller_pb2
+from iris.rpc import controller_pb2, job_pb2
 from omegaconf import OmegaConf
+from rigging.secrets import OPENBAO_MANAGED_SECRET_NAMES_FILENAME, SECRETS_DIR_ENV
 
 from cloud.iris import launch
 from cloud.iris.export_hf_checkpoint import ExportJobSpec, checkpoint_export_launch_config
@@ -24,15 +27,15 @@ from skyrl_train.hf_export_schema import HFExportRequest
 
 
 @pytest.mark.parametrize(
-    "target_cluster,parent_cluster_config,interface,logger,entrypoint,preemption_retries,groups,spill_backend",
+    "target_cluster,parent_cluster_config,interface,logger,entrypoint,preemption_retries,groups,spill_backend,openbao",
     [
-        ("cw-rno2a", "marin.yaml", None, "records", "skyrl_train.entrypoints.main_base", 0, (), "local"),
-        (None, "marin.yaml", None, "console", "skyrl_train.entrypoints.main_base", 1000, (), "local"),
-        (None, None, None, "console", "skyrl_train.entrypoints.main_base", 1000, (), "r2"),
-        ("cw-rno2a", "marin.yaml", "eth0", "records", "skyrl_train.entrypoints.main_base", 0, (), "local"),
-        (None, "marin.yaml", None, "records", CHECKPOINT_EXPORT_ENTRYPOINT, 1000, (), "local"),
-        ("cw-us-east-08a", "marin.yaml", None, "console", "skyrl_train.entrypoints.main_base", 1000, (16, 8), "local"),
-        ("cw-us-east-08a", "marin.yaml", None, "console", "skyrl_train.entrypoints.main_base", 1000, (15,), "local"),
+        ("cw-rno2a", "marin.yaml", None, "records", "skyrl_train.entrypoints.main_base", 0, (), "local", False),
+        (None, "marin.yaml", None, "console", "skyrl_train.entrypoints.main_base", 1000, (), "local", False),
+        (None, None, None, "console", "skyrl_train.entrypoints.main_base", 1000, (), "r2", False),
+        ("cw-rno2a", "marin.yaml", "eth0", "records", "skyrl_train.entrypoints.main_base", 0, (), "local", False),
+        (None, "marin.yaml", None, "records", CHECKPOINT_EXPORT_ENTRYPOINT, 1000, (), "local", False),
+        ("cw-us-east-08a", "marin.yaml", None, "console", "skyrl_train.entrypoints.main_base", 1000, (16, 8), "local", True),
+        ("cw-us-east-08a", "marin.yaml", None, "console", "skyrl_train.entrypoints.main_base", 1000, (15,), "local", False),
     ],
 )
 def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
@@ -47,10 +50,12 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     preemption_retries,
     groups,
     spill_backend,
+    openbao,
 ):
     requests = []
     monkeypatch.setenv("HF_TEST_KEY", "test-extra-credential")
     monkeypatch.setenv("UNRELATED_SECRET", "must-not-forward")
+    refs = ("secret/tasks/users/alice@example.com/rl", "secret/tasks/users/alice@example.com/hf") if openbao else ()
 
     class ControllerStub:
         def __init__(self, *, address, **kwargs):
@@ -60,6 +65,12 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
             requests.append((self.address, request))
             return controller_pb2.Controller.LaunchJobResponse(job_id=request.name)
 
+        def get_job_status(self, request):
+            assert request.job_id == "/alice/coordinator"
+            return controller_pb2.Controller.GetJobStatusResponse(
+                request=controller_pb2.Controller.LaunchJobRequest(environment=job_pb2.EnvironmentConfig(secret_refs=refs))
+            )
+
         def close(self):
             pass
 
@@ -68,6 +79,19 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     monkeypatch.setattr("iris.cluster.client.remote_client.ControllerServiceClientSync", ControllerStub)
     monkeypatch.setenv("IRIS_CONTROLLER_URL", "http://parent-controller:8080")
     document = raw_launch_config()
+    if openbao:
+        secret_dir = tmp_path / "secrets"
+        secret_dir.mkdir()
+        (secret_dir / "DAYTONA_RL_API_KEY").write_text("test-only-daytona-value")
+        (secret_dir / OPENBAO_MANAGED_SECRET_NAMES_FILENAME).write_text("DAYTONA_RL_API_KEY\n")
+        monkeypatch.setenv(SECRETS_DIR_ENV, str(secret_dir))
+        monkeypatch.setenv("WANDB_API_KEY", "test-only-ambient-value")
+        monkeypatch.setattr(
+            "cloud.iris.iris_backend.rpc_client", lambda address, credentials: nullcontext(ControllerStub(address=address))
+        )
+        document["skyrl"]["environment"] = {
+            "task_sessions": {"factory_order": ["daytona"], "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"}}
+        }
     spill = tmp_path / "spill path '$literal'"
     document["ray"]["spill_backend"] = spill_backend
     if spill_backend == "local":
@@ -129,7 +153,10 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
         config = checkpoint_export_launch_config(config, request, spec)
         OmegaConf.save(config, path)
     previous = get_job_info()
-    info = JobInfo(task_id=JobName.from_wire("/alice/coordinator/0"))
+    info = JobInfo(
+        task_id=JobName.from_wire("/alice/coordinator/0"),
+        controller_address="http://parent-controller:8080",
+    )
     set_job_info(info)
     try:
         with iris_ctx_scope(IrisContext.from_job_info(info)):
@@ -144,6 +171,11 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     [(address, request)] = requests
     assert address == "http://parent-controller:8080"
     assert request.environment.env_vars["HF_TEST_KEY"] == "test-extra-credential"
+    if openbao:
+        assert tuple(request.environment.secret_refs) == refs
+        assert not request.environment.secrets
+        assert IRIS_ENABLE_INSECURE_SECRET_ENV not in request.environment.env_vars
+        assert "test-only-daytona-value" not in captured.out + captured.err
     assert "UNRELATED_SECRET" not in request.environment.env_vars
     assert "test-extra-credential" not in OmegaConf.to_yaml(config)
     assert request.name == result["iris_job_id"]

@@ -4,6 +4,9 @@
 """Behavioral contracts for Marin-owned package releases."""
 
 import hashlib
+import json
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -176,6 +179,36 @@ def test_pull_request_plan_uses_one_declarative_build_matrix() -> None:
     assert all(plan.versions[package].version.endswith("+abcdef12") for package in plan.packages)
     assert plan.versions["iris"].mode == "manual"
     assert plan.bump
+
+
+def test_pull_request_plan_with_no_package_changes_skips_build_and_publish(tmp_path: Path) -> None:
+    paths = tmp_path / "changed-files"
+    paths.write_text("experiments/post_training/mochi_rl.py\n")
+    output = tmp_path / "github-output"
+    subprocess.run(
+        [
+            sys.executable,
+            "scripts/ci/package_release.py",
+            "plan",
+            "--event-name",
+            "pull_request",
+            "--ref",
+            "refs/pull/1/merge",
+            "--revision",
+            "abcdef123456",
+            "--serial",
+            "42",
+            "--changed-files",
+            str(paths),
+            "--github-output",
+            str(output),
+        ],
+        check=True,
+    )
+    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert json.loads(values["packages"]) == []
+    assert json.loads(values["build_matrix"]) == {"include": []}
+    assert values["publish"] == "false"
 
 
 def test_schedule_selects_only_coupled_python_libraries(monkeypatch: pytest.MonkeyPatch) -> None:

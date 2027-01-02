@@ -27,7 +27,9 @@ task_spec:
   default_harness: shellbox
   harness_by_dataset: {}
   by_dataset: {} # max_turns, max_tokens (training only), total_turn_timeout, attempt_timeout
-  # Selection family name -> {session: {...}, task_machine: {...}}. These settings replace the
+  # Selection family name -> {session: {...}, task_machine: {...}, workspace_shell: true}.
+  # workspace_shell exposes a shell tool on the existing Linux task machine.
+  # Session and task_machine settings replace the
   # session and actor machine defaults when a row loads, so they can set a machine's network and
   # separate families that share a dataset. by_dataset limits apply later, per request, and win.
   by_family: {}

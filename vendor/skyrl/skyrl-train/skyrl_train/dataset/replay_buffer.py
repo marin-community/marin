@@ -71,7 +71,7 @@ class Experience:
     correction_weights: Optional[Float[torch.Tensor, "batch response_len"]] = None
 
     @torch.no_grad()
-    def to_device(self, device: torch.device) -> None:
+    def to_device(self, device: torch.device, *, move_router_replay: bool = True) -> None:
         self.sequences = to(self.sequences, device)
         self.action_log_probs = to(self.action_log_probs, device)
         if self.base_action_log_probs is not None:
@@ -88,7 +88,7 @@ class Experience:
             self.rollout_logprobs = to(self.rollout_logprobs, device)
         if self.correction_weights is not None:
             self.correction_weights = to(self.correction_weights, device)
-        if self.rollout_routed_experts is not None:
+        if move_router_replay and self.rollout_routed_experts is not None:
             self.rollout_routed_experts = to(self.rollout_routed_experts, device)
         if self.response_span_tags is not None:
             self.response_span_tags = to(self.response_span_tags, device)
