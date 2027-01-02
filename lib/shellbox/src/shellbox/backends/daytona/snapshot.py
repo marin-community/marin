@@ -34,7 +34,13 @@ from daytona_api_client_async import SnapshotState
 from rigging.timing import ExponentialBackoff
 
 from shellbox.backends.daytona.transient import retry_transient
-from shellbox.image import DockerfileSource, RegistryImage, image_source_key
+from shellbox.image import (
+    DockerfileSource,
+    RegistryImage,
+    image_source_key,
+    qualify_registry_reference,
+    strip_redundant_tag,
+)
 from shellbox.machine import MachineSpec, UnsupportedMachineSpec
 
 SNAPSHOT_PREFIX = "shellbox-"
@@ -156,7 +162,9 @@ def snapshot_name(source: RegistryImage | DockerfileSource, resources: Resources
 
 def daytona_image(source: RegistryImage | DockerfileSource) -> str | Image:
     """Convert a validated source to the image argument Daytona builds from."""
-    return source.reference if isinstance(source, RegistryImage) else Image.from_dockerfile(source.dockerfile)
+    if isinstance(source, RegistryImage):
+        return qualify_registry_reference(strip_redundant_tag(source.reference))
+    return Image.from_dockerfile(source.dockerfile)
 
 
 def snapshot_request_for_spec(spec: MachineSpec) -> SnapshotRequest:

@@ -46,7 +46,7 @@ IBEX_LICENSE_URL = f"https://raw.githubusercontent.com/{REPO}/{COMMIT}/flow/desi
 IBEX_LICENSE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 DATASET = "OpenROAD-flow-scripts"
 SOURCE_ID = source_identifier(SourceOrigin.OPENROAD_PROJECT, DATASET, "ibex-sky130", None)
-VERSION = "2026.12.28.1"
+VERSION = "2027.01.01.1"
 PLATFORM = "sky130hd"
 SOURCE_TREE = "flow/designs/src/ibex_sv"
 GRADE_SCRIPT = grade_script(HERE / "grade.py", *shipped_files(HERE, "flow.py"))
@@ -73,9 +73,9 @@ export TNS_END_PERCENT = 100
 """
 
 CONSTRAINT_SDC = """create_clock -name clk -period {period} [get_ports clk_i]
-set_input_delay 0.5 -clock clk [remove_from_collection [all_inputs] [get_ports clk_i]]
+set_input_delay 0.5 -clock clk [all_inputs -no_clocks]
 set_output_delay 0.5 -clock clk [all_outputs]
-set_driving_cell -lib_cell sky130_fd_sc_hd__buf_2 -pin Z [remove_from_collection [all_inputs] [get_ports clk_i]]
+set_driving_cell -lib_cell sky130_fd_sc_hd__buf_2 -pin X [all_inputs -no_clocks]
 set_load 0.05 [all_outputs]
 """
 
@@ -96,17 +96,17 @@ BLOCKS = (
         "counter",
         "ibex_counter",
         4.0,
-        {},
-        "the ibex performance counter: small, sequential, and routed in minutes; its targets are "
-        "uncalibrated until the first reference run, so its rows are rejected",
+        {"area_um2": 2828.0, "power_mw": 1.03},
+        "the ibex performance counter: small, sequential, and routed in minutes; its targets are the "
+        "reference make finish drc lvs run on sky130hd",
     ),
     Block(
         "multdiv_fast",
         "ibex_multdiv_fast",
         10.0,
-        {},
+        {"area_um2": 22369.0, "power_mw": 2.61},
         "the ibex fast multiply/divide datapath: the family's largest realistic grade; its targets are "
-        "uncalibrated until the first reference run, so its rows are rejected",
+        "the reference make finish drc lvs run on sky130hd",
     ),
 )
 
