@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 
 import tomlkit
 from finestore.rl.curation import source_identifier
+from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt, LicenseSourcePin
 from finestore.rl.status_taxonomy import DataRestriction
 from marin.execution.lazy import ArtifactStep
 from shellbox.machine import NetworkPolicy
@@ -160,6 +161,39 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                 family="swe-repo",
                 tags=("license:cc-by-4.0", "repair-release", "converted"),
                 task_format=TaskFormat.TASKCOMPENDIUM,
+                license_receipt=LicenseReceipt(
+                    source_id="SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+                    dataset_id=RELEASE_REPO,
+                    revision=RELEASE_REVISION,
+                    resolved_at="2026-12-29T14:34:57+00:00",
+                    resolver_version=LICENSE_RESOLVER_VERSION,
+                    evidence=[
+                        LicenseEvidence(
+                            url="https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1/resolve/26c0145ded93168b0d5d095420155901ad2d5a2f/README.md",
+                            kind="dataset_card",
+                            sha256="10e21fa86fa4aa9631d431db5fa2da96d9ca3f6c7f20c71ffb07713ecb72c77e",
+                            license_ids=["cc-by-4.0"],
+                            quoted_lines=["L2: license: cc-by-4.0"],
+                        ),
+                    ],
+                    bundled_third_party=False,
+                    model_generated_outputs=False,
+                    resolved_source=LicenseSourcePin(
+                        dataset_id="ibragim-bad/SWE-rebench-V2.1",
+                        revision="26c0145ded93168b0d5d095420155901ad2d5a2f",
+                        url="https://huggingface.co/datasets/ibragim-bad/SWE-rebench-V2.1/tree/26c0145ded93168b0d5d095420155901ad2d5a2f",
+                        declaration=LicenseEvidence(
+                            url=f"https://huggingface.co/datasets/{RELEASE_REPO}/resolve/{RELEASE_REVISION}/README.md",
+                            kind="wrapper_source",
+                            sha256="b5967839300e347a628ce29510263171389dd646468d1ce4b03d54f3cf9e9ae9",
+                            license_ids=[],
+                            quoted_lines=[
+                                "L10: - Source release: `open-athena/swe-rebench-v2-1-repaired-release-20261226-v1`",
+                                "L11:   (`03df5ad508bb3b4a6c0a9e937b315466b46dc4cc`).",
+                            ],
+                        ),
+                    ),
+                ),
                 notes=(
                     "Sealed repaired SWE-rebench-V2.1 cohort from the wave campaign, pinned to the "
                     "2026-12-28 private release: 6,611 of the 7,484 sealed rows whose official fix scored 1.0 "
