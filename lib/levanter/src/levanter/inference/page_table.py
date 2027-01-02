@@ -30,15 +30,18 @@ class PageTable(eqx.Module):
     page_size: int = eqx.field(static=True)
     _max_seqs: int = eqx.field(static=True)
     _pages_per_seq: int = eqx.field(static=True)
+    ranks: int = eqx.field(static=True, default=1)
 
     @staticmethod
-    def init(max_pages: int, max_seqs: int, page_size: int, max_pages_per_seq: int) -> "PageTable":
+    def init(max_pages: int, max_seqs: int, page_size: int, max_pages_per_seq: int, *, ranks: int = 1) -> "PageTable":
+        if ranks < 1 or max_pages % ranks or max_seqs % ranks:
+            raise ValueError("Page and sequence capacities must divide evenly across KV ranks")
         ref_counts = hax.full({"page": max_pages}, 0, dtype=jnp.int32)
-        return PageTable(ref_counts, page_size, max_seqs, max_pages_per_seq)
+        return PageTable(ref_counts, page_size, max_seqs, max_pages_per_seq, ranks)
 
     def reset(self) -> "PageTable":
         ref_counts = hax.full_like(self.page_ref_counts, 0)
-        return PageTable(ref_counts, self.page_size, self._max_seqs, self._pages_per_seq)
+        return dataclasses.replace(self, page_ref_counts=ref_counts)
 
     @property
     def num_pages(self) -> int:
@@ -55,6 +58,22 @@ class PageTable(eqx.Module):
     @property
     def max_len_per_seq(self) -> int:
         return self.page_size * self.pages_per_seq
+
+    @property
+    def pages_per_rank(self) -> int:
+        return self.num_pages // self.ranks
+
+    @property
+    def slots_per_rank(self) -> int:
+        return self.max_seqs // self.ranks
+
+    def free_pages_for_slot(self, refs: NamedArray, slot: int | jnp.ndarray) -> NamedArray:
+        """Restrict both new allocations and partial-page copies to the slot's rank."""
+        free = refs.array == 0
+        if self.ranks > 1:
+            page_ranks = jnp.arange(self.num_pages) // self.pages_per_rank
+            free &= page_ranks == slot // self.slots_per_rank
+        return hax.named(free, refs.axes)
 
     def spec(self) -> PageTableSpec:
         return PageTableSpec(num_pages=self.num_pages, page_size=self.page_size, max_seqs=self.max_seqs)

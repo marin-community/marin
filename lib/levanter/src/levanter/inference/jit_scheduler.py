@@ -299,24 +299,12 @@ class SequenceTable(eqx.Module):
 
             def body(page_idx, state):
                 indices, ref_counts = state
-                has_free = hax.any(ref_counts == 0).scalar()
-
-                ref_counts = eqx.error_if(ref_counts, ~has_free, "Out of free pages during allocation")
-
-                def do_alloc(state):
-                    indices, ref_counts = state
-                    # choose a page with the smallest ref count; when has_free, argmin will pick a zero-ref page
-                    free_page_idx = hax.argmin(ref_counts, "page")
-                    ref_counts = ref_counts.at["page", free_page_idx].add(1)
-                    indices = indices.at["seq", seq_id, "page", page_idx].set(free_page_idx)
-                    return indices, ref_counts
-
-                def no_alloc(state):
-                    # No-op; leave index INVALID so downstream gets INVALID destinations
-                    state = eqx.error_if(state, jnp.zeros(()) < 4, "INVALID!")
-                    return state
-
-                return jax.lax.cond(has_free, do_alloc, no_alloc, (indices, ref_counts))
+                free = page_table.free_pages_for_slot(ref_counts, seq_id)
+                free = eqx.error_if(free, ~hax.any(free).scalar(), "Out of free pages during allocation")
+                free_page_idx = hax.argmax(free, "page")
+                ref_counts = ref_counts.at["page", free_page_idx].add(1)
+                indices = indices.at["seq", seq_id, "page", page_idx].set(free_page_idx)
+                return indices, ref_counts
 
             return jax.lax.fori_loop(old_needed, num_needed, body, (indices, ref_counts))
 
@@ -470,6 +458,12 @@ class SequenceTable(eqx.Module):
         dst_seq_id: int,
     ) -> tuple["SequenceTable", "PageTable"]:
         # jax.debug.print("clone {} -> {}", src_seq_id, dst_seq_id)
+        if page_table.ranks > 1:
+            dst_seq_id = eqx.error_if(
+                jnp.asarray(dst_seq_id),
+                src_seq_id // page_table.slots_per_rank != dst_seq_id // page_table.slots_per_rank,
+                "Cannot share KV pages between slots on different ranks",
+            )
         src_pages = self.page_indices["seq", src_seq_id]
         src_len = self.seq_lens["seq", src_seq_id].scalar()
         size = self.page_size
@@ -496,9 +490,9 @@ class SequenceTable(eqx.Module):
 
         def handle_partial(state):
             ref_counts, indices = state
-            has_free = hax.any(ref_counts == 0).scalar()
-            ref_counts = eqx.error_if(ref_counts, ~has_free, "Out of free pages during clone_pages_from")
-            free_idx = hax.argmax(ref_counts == 0, "page")
+            free = page_table.free_pages_for_slot(ref_counts, dst_seq_id)
+            free = eqx.error_if(free, ~hax.any(free).scalar(), "Out of free pages during clone_pages_from")
+            free_idx = hax.argmax(free, "page")
             indices = indices.at["seq", dst_seq_id, "page", last_idx].set(free_idx)
             ref_counts = ref_counts.at["page", free_idx].add(1)
             return ref_counts, indices
