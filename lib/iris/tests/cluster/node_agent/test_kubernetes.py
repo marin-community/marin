@@ -181,6 +181,7 @@ def test_task_stats_collector_writes_cpu_memory_and_peak():
                     "iris.managed": "true",
                     "iris.runtime": "iris-kubernetes",
                     "iris.attempt_id": "3",
+                    "iris.attempt_uid": "uid-pod-a",
                 },
                 "annotations": {"iris.task_id": "/long/job/path/workers/0"},
             },
@@ -206,6 +207,7 @@ def test_task_stats_collector_writes_cpu_memory_and_peak():
     first = table.writes[-1][0]
     assert first.task_id == "/long/job/path/workers/0"
     assert first.attempt_id == 3
+    assert first.attempt_uid == "uid-pod-a"
     assert first.cpu_millicores == 0
     assert first.memory_mb == 1024
     assert first.memory_peak_mb == 1024
@@ -240,6 +242,36 @@ def test_kubelet_resource_metrics_converts_transport_failure(monkeypatch):
 class _FakeTokenPath:
     def read_text(self) -> str:
         return "token\n"
+
+
+def test_task_stats_collector_writes_null_uid_for_pod_without_uid_label():
+    k8s = InMemoryK8sService(namespace="iris")
+    k8s.seed_resource(
+        K8sResource.PODS,
+        "pod-b",
+        {
+            "metadata": {
+                "name": "pod-b",
+                "labels": {"iris.managed": "true", "iris.runtime": "iris-kubernetes", "iris.attempt_id": "0"},
+                "annotations": {"iris.task_id": "/job/0"},
+            },
+            "spec": {"nodeName": "node-a"},
+            "status": {"phase": "Running"},
+        },
+    )
+    table = FakeStatsTable()
+    collector = TaskStatsCollector(
+        k8s,
+        "node-a",
+        table,
+        clock=lambda: 100.0,
+        read_kubelet_metrics=lambda: 'container_memory_working_set_bytes{container="task",pod="pod-b"} 1048576\n',
+    )
+
+    collector.collect_once()
+
+    (row,) = table.writes[-1]
+    assert row.attempt_uid is None
 
 
 def test_task_stats_collector_skips_cycle_when_kubelet_scrape_fails():

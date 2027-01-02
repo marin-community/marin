@@ -1302,6 +1302,7 @@ def test_task_resource_poll_publishes_task_stat(mock_bundle_store, mock_runtime,
     assert isinstance(stat, IrisTaskStat)
     assert stat.task_id == request.task_id
     assert stat.attempt_id == request.attempt_id
+    assert stat.attempt_uid == request.attempt_uid
     assert stat.worker_id == "w-test"
     worker.stop()
 
@@ -1671,7 +1672,10 @@ def test_adopted_attempt_publishes_logs_and_stats(mock_bundle_store, mock_runtim
     assert [entry.data for entry in sink.log_lines(log_key)] == ["resumed output"]
     task_rows = sink.rows(TASK_STATS_NAMESPACE)
     assert any(
-        isinstance(row, IrisTaskStat) and row.task_id == container.task_id and row.worker_id == "worker-rt"
+        isinstance(row, IrisTaskStat)
+        and row.task_id == container.task_id
+        and row.worker_id == "worker-rt"
+        and row.attempt_uid == "uid-roundtrip"
         for row in task_rows
     )
     worker.stop()
