@@ -185,9 +185,24 @@ def test_formalverse_freezes_statement_and_keeps_informal_context():
     assert isinstance(task, TaskSpec)
     frozen = _contract(task)
     assert frozen["target"] == "my_favorite_theorem"
+    assert frozen["prefix"] == "import Mathlib"
     assert "150 - (80 + 60 - 15) = 25" in task.context.events[0].content
     assert task.labels["example_id"] == "fv-demo"
     assert task.tags and "kernel-replay" in task.tags
+
+
+def test_formalverse_modernizes_legacy_mathlib_imports_and_binders():
+    legacy = (
+        "import Mathlib.Data.Nat.Basic\n"
+        "import Mathlib.Algebra.BigOperators.Basic\n\n"
+        "open BigOperators\n\n"
+        "theorem my_favorite_theorem : (∑ i in range 4, i) = 6 := by sorry\n"
+    )
+    modern = formalverse.modernize_formal_statement(legacy)
+    assert modern.count("import Mathlib\n") == 1
+    assert "import Mathlib." not in modern
+    assert "open scoped BigOperators" in modern
+    assert "∑ i ∈ range 4" in modern
 
 
 STATEMENT_LEAN = (
