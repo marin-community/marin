@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import jax
-from haliax.jax_utils import is_jax_array_like
+from levanter.gradients import is_arrayish
 from levanter.tracker import current_tracker
 from rigging.filesystem.storage_path import StoragePath
 
@@ -60,7 +60,7 @@ def tree_sharding_dict(tree: Any) -> dict[str, str]:
     """Return a full PyTree path dict with each array value replaced by its sharding spec."""
     shardings: dict[str, str] = {}
     for path, value in jax.tree_util.tree_leaves_with_path(tree):
-        if is_jax_array_like(value):
+        if is_arrayish(value):
             shardings[jax.tree_util.keystr(path)] = _sharding_spec(value)
     return shardings
 

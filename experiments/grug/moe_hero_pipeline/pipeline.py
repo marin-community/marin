@@ -18,7 +18,6 @@ import jax.numpy as jnp
 import jmp
 import numpy as np
 import optax
-from haliax.jax_utils import named_call
 from jax.experimental import multihost_utils
 from jax.sharding import AxisType, Mesh, NamedSharding, get_abstract_mesh, reshard
 from jax.sharding import PartitionSpec as P
@@ -29,6 +28,7 @@ from levanter.grug.attention import AttentionMask, fa4_cute_segment_bounds
 from levanter.grug.grug_moe import MOE_REMAT_SAVE_NAMES, reduce_moe_routing_stats
 from levanter.grug.loss import fused_linear_softmax_cross_entropy_loss
 from levanter.pipeline import evenly_partition_layers
+from levanter.utils.profiling import named_call
 
 from experiments.grug.moe_hero_ep.model import (
     _BATCH_AXES as BATCH_AXES,
