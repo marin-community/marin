@@ -129,7 +129,10 @@ ITEM_FILENAME = "items.parquet"
 # Bump when a seed row's TaskSpec or item changes meaning, so every shard's corpus and archive get new identities.
 SEED_CONVERSION_REVISION = "2026.12.23.1"
 SEED_AGENTIC_CONVERSION_REVISION = "2026.12.30.1"
+SWE_REBENCH_CONVERSION_REVISION = "2027.01.02.1"
+SWE_REBENCH_SOURCE = "SWE-Rebench v2.1"
 UNSIZED_DAYTONA_EPISODE = EpisodeInputs(cpus=1, memory_mb=2048, storage_mb=2048)
+SWE_REBENCH_UNSIZED_DAYTONA_EPISODE = UNSIZED_DAYTONA_EPISODE.model_copy(update={"memory_mb": 4096})
 SEED_TASK_TAG = "eval"
 NO_GRADER_REASON = "Seed-task grading runs as a separate pass after generation"
 HARNESS_PI = "pi"
@@ -418,6 +421,15 @@ def _verifier_resources(value: str | None) -> tuple[TaskResource, ...]:
     return _VERIFIER_RESOURCES_ADAPTER.validate_json(value or "[]")
 
 
+def seed_conversion_revision(shard: ShardRow) -> str:
+    """Version the seed corpus so older sidecars do not reuse a different resource recipe."""
+    if not shard.agentic:
+        return SEED_CONVERSION_REVISION
+    if shard.source == SWE_REBENCH_SOURCE:
+        return SWE_REBENCH_CONVERSION_REVISION
+    return SEED_AGENTIC_CONVERSION_REVISION
+
+
 def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) -> TaskSpec:
     """Build the TaskSpec of one pool row, keeping the pool's task text, environment and grading terms.
 
@@ -430,7 +442,7 @@ def seed_task_spec(row: Mapping[str, Any], *, shard: ShardRow, source_row: str) 
         mode=TaskMode.AGENTIC if shard.agentic else TaskMode.CHAT,
         pool_revision=shard.pool_revision,
     )
-    revision = SEED_AGENTIC_CONVERSION_REVISION if shard.agentic else SEED_CONVERSION_REVISION
+    revision = seed_conversion_revision(shard)
     canonical_json = row.get(TASK_SPEC_COLUMN)
     if isinstance(canonical_json, str) and canonical_json.strip():
         canonical = TaskSpec.model_validate_json(canonical_json)
@@ -517,7 +529,7 @@ def shard_protocol(shard: ShardRow) -> EvaluationProtocol:
         operation = "chat_generation"
     return EvaluationProtocol(
         benchmark=f"seed-rollout-{shard.shard_id}",
-        version=SEED_AGENTIC_CONVERSION_REVISION if shard.agentic else SEED_CONVERSION_REVISION,
+        version=seed_conversion_revision(shard),
         operation=operation,
         # Both operations are generation operations; a harness that sends its own requests ignores these settings.
         sampling=Sampling(temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={}),
@@ -582,7 +594,7 @@ def seed_case(task: TaskSpec, *, shard: ShardRow, config: EvaluationRunConfig) -
     if Backend.DAYTONA in config.deployment.order and all(
         size is None for size in (environment.cpus, environment.memory_mb, environment.storage_mb)
     ):
-        episode = UNSIZED_DAYTONA_EPISODE
+        episode = SWE_REBENCH_UNSIZED_DAYTONA_EPISODE if shard.source == SWE_REBENCH_SOURCE else UNSIZED_DAYTONA_EPISODE
         task = task.model_copy(update={"labels": {**task.labels, "applied_disk_gb": "2"}})
     return EvaluationCase(
         task=task,

@@ -37,6 +37,7 @@ from iris.client.client import iris_ctx
 from iris.runtime import telemetry as iris_telemetry
 from marin.rollouts import shards
 from marin.rollouts.shard_queue import Claim, QueueEntry, TeacherQueue
+from marin.rollouts.shards import SWE_REBENCH_SOURCE
 from rigging import telemetry
 from rigging.filesystem.conditional_object import ConditionalObject, ConditionalWriteError, conditional_object
 from rigging.filesystem.distributed_lock import default_worker_id
@@ -66,7 +67,6 @@ from experiments.seed_rollouts.source_holds import (
 
 logger = logging.getLogger("seed-agentic-queue")
 FEEDER_TELEMETRY_SERVICE = "seed155-feeder"
-SWE_REBENCH_SOURCE = "SWE-Rebench v2.1"
 SANDBOX_ACCOUNTS_BY_SOURCE = {
     CUA_DESKTOP_SOURCE: frozenset({Account.DATA}),
     SWE_REBENCH_SOURCE: frozenset({Account.DATA, Account.RL}),

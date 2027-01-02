@@ -852,13 +852,22 @@ def test_canonical_atlas_task_spec_preserves_grader_and_context(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("resources", "episode_resources"),
-    [({}, (1, 2048, 2048)), ({"cpus": 2}, (None, None, None)), ({"storage_mb": 4096}, (None, None, None))],
+    ("source", "resources", "episode_resources"),
+    [
+        ("fixture", {}, (1, 2048, 2048)),
+        ("fixture", {"cpus": 2}, (None, None, None)),
+        ("fixture", {"storage_mb": 4096}, (None, None, None)),
+        ("SWE-Rebench v2.1", {}, (1, 4096, 2048)),
+        ("SWE-Rebench v2.1", {"memory_mb": 8192}, (None, None, None)),
+        ("SWE-Rebench v2.1", {"storage_mb": 4096}, (None, None, None)),
+    ],
 )
-def test_daytona_seed_episode_defaults_only_without_declared_resources(tmp_path, resources, episode_resources):
+def test_daytona_seed_episode_defaults_only_without_declared_resources(tmp_path, source, resources, episode_resources):
     key = "fixture:agentic-sizing"
     row = pool_row(key, environment={**DOCKERFILE_ENVIRONMENT, **resources}, mode="agentic")
-    fixture = shard(str(tmp_path / "pool.parquet"), (key,), agentic=True, harness="shell")
+    fixture = shard(str(tmp_path / "pool.parquet"), (key,), agentic=True, harness="shell").model_copy(
+        update={"source": source}
+    )
     task = shards.seed_task_spec(row, shard=fixture, source_row="fixture-sizing:0")
     config = run_config().model_copy(update={"deployment": ShellboxConfig(order=(Backend.DAYTONA,))})
 
@@ -868,6 +877,7 @@ def test_daytona_seed_episode_defaults_only_without_declared_resources(tmp_path,
     episode = case.item.episode
     assert (episode.cpus, episode.memory_mb, episode.storage_mb) == episode_resources
     assert case.task.environment_requirements.model_dump(include=set(resources)) == resources
+    assert shards.shard_protocol(fixture).version == task.source.importer_revision
 
 
 def test_json_pool_row_supplies_the_structured_verifier_envelope(tmp_path):
