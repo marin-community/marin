@@ -46,6 +46,7 @@ from taskforge.resources.rollouts import SolverRollout
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
+from taskforge.stages.quality import task_quality
 from taskforge.stages.summary import task_manifest
 
 NO_PROPOSAL = "None: the task came from another source without one."
@@ -244,6 +245,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
         raise ValueError("Validation requires a submission")
     settings = lowering_settings(config.policy)
     task = submission.task
+    document_only = config.policy.setting("quality.document_only", bool)
     try:
         spec = lower(task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})
     except (ValueError, NotImplementedError) as error:
@@ -255,6 +257,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 (),
                 lowering_error=str(error),
                 lowering_cause=Cause.INVALID_TASK if isinstance(error, InvalidTaskSpec) else Cause.GRADER_INFRA,
+                quality=task_quality(submission, (), document_only=document_only),
             )
         )
     k = config.policy.setting("solver.k", int)
@@ -272,11 +275,13 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
                 group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
                 for name in config.policy.setting("adversary.roster", tuple)
             ]
+        control_results = tuple(control.result() for control in controls)
         return Validated(
             ValidationResult(
                 submission.digest,
                 tuple(trial.result() for trial in solver),
-                tuple(control.result() for control in controls),
+                control_results,
                 tuple(result.result() for result in adversary),
+                quality=task_quality(submission, control_results, document_only=document_only),
             )
         )

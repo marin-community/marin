@@ -3,6 +3,7 @@
   "band.high": 0.75,
   "band.accept_too_easy": true,
   "solver.k": 3,
+  "quality.document_only": false,
   "adversary.roster": [],
   "adversary.image": "${GRADER_BASE_IMAGE}",
   "budget.max_validation_retries": 2,

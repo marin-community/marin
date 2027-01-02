@@ -1,0 +1,52 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Diagnostic checks tied to one validation result's submission digest."""
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+class QualityCheck(StrEnum):
+    EVAL_AWARENESS = "eval_awareness"
+    KNOWLEDGE_SCOPE = "knowledge_scope"
+    VISIBLE_LEAK = "visible_leak"
+    MULTIPLE_CHOICE = "multiple_choice"
+    ORACLE = "oracle"
+    OUTPUT_PATH = "output_path"
+    RESOURCES = "resources"
+
+
+class QualityStatus(StrEnum):
+    PASS = "pass"
+    FAIL = "fail"
+    UNMEASURED = "unmeasured"
+    NOT_APPLICABLE = "not_applicable"
+
+
+@dataclass(frozen=True, slots=True)
+class QualityFinding:
+    rule: str
+    location: str
+
+
+@dataclass(frozen=True, slots=True)
+class QualityResult:
+    check: QualityCheck
+    status: QualityStatus
+    findings: tuple[QualityFinding, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ChoiceObservation:
+    """Location and shape of the correct option among visible choices."""
+
+    key_index: int
+    word_counts: tuple[int, ...]
+    numeric_key_rank: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class TaskQuality:
+    checks: tuple[QualityResult, ...]
+    choice: ChoiceObservation | None = None
