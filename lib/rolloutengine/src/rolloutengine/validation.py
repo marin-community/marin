@@ -57,6 +57,16 @@ def agent_verifier_capabilities(task: TaskSpec) -> MachineCapability:
     return MachineCapability.NONE
 
 
+def startup_budget_reason(role: str, startup_timeout: float | None, attempt_timeout: float | None) -> str | None:
+    """Why a start budget at or beyond the attempt deadline cannot hold, or ``None`` when it can."""
+    if startup_timeout is None or attempt_timeout is None or startup_timeout < attempt_timeout:
+        return None
+    return (
+        f"The {role} startup budget of {startup_timeout}s must stay below the "
+        f"{attempt_timeout}s attempt deadline that holds it"
+    )
+
+
 def validate_spec(
     spec: TaskRolloutSpec,
     machines: ShellboxContext,
@@ -85,21 +95,23 @@ def validate_spec(
     if required_capabilities and spec.task_machine is None:
         raise ValueError("The harness requires a task machine")
     if spec.task_machine is not None:
-        machines.check(
-            machine_spec(
-                task.environment_requirements,
-                spec.task_machine,
-                required_capabilities=required_capabilities | agent_verifier_capabilities(task),
-                resources=task.resources.all + task.resources.worker,
-            )
+        request = machine_spec(
+            task.environment_requirements,
+            spec.task_machine,
+            required_capabilities=required_capabilities | agent_verifier_capabilities(task),
+            resources=task.resources.all + task.resources.worker,
         )
+        if reason := startup_budget_reason("task", request.startup_timeout, spec.limits.attempt_timeout):
+            raise ValueError(reason)
+        machines.check(request)
     if grader_environment is not None:
-        machines.check(
-            machine_spec(
-                grader_environment,
-                spec.verifier_machine,
-                required_capabilities=required_verifier_capabilities(task),
-            )
+        request = machine_spec(
+            grader_environment,
+            spec.verifier_machine,
+            required_capabilities=required_verifier_capabilities(task),
         )
+        if reason := startup_budget_reason("verifier", request.startup_timeout, spec.limits.attempt_timeout):
+            raise ValueError(reason)
+        machines.check(request)
     if spec.task_machine is None and (reason := task_machine_reason(task)) is not None:
         raise ValueError(reason)

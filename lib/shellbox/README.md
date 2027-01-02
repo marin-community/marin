@@ -387,6 +387,10 @@ access cannot satisfy a required `NETWORK` bit.
 A spec with `offline_after_setup=True` (from `MachineRequirements.offline_after_setup`) is created online and asks for the `NETWORK_CUTOFF` capability, which only Daytona advertises. Callers that run a task's setup commands call `finish_setup(machine, spec)` once they succeed. Daytona then switches the running sandbox to the same unroutable allow-list and runs the same in-sandbox check, raising instead of letting the agent, oracle or grader run online. A grader that needs to download something during grading then fails offline and the attempt is graded 0, not left ungraded: such tasks should prefetch what their tests need during setup.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
 this value, the factory uses its `create_timeout` setting.
+`MachineRequirements.startup_timeout` declares the minimum an environment needs. `machine_spec`
+raises the request's deadline to the larger of that declaration and the runtime's value, and a
+request with no runtime deadline takes the declaration. A declaration above
+`MAX_DECLARED_STARTUP_TIMEOUT`, one hour, is rejected when the requirements are read.
 Daytona gives stdout and stderr collection a shared 60-second deadline after a
 command exits. `DaytonaMachineFactory(output_collection_timeout=...)` changes
 this deadline without changing the command timeout or cleanup timeouts. Harbor's

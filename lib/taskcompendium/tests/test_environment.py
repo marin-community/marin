@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from shellbox.machine import CommandSemantics, HostImage, MachineSpec
 
 from taskcompendium.models import EnvironmentRequirements
@@ -24,6 +25,12 @@ def test_setup_scripts_run_in_bash(tmp_path: Path) -> None:
         subprocess.run(command.argv, cwd=command.cwd, timeout=command.timeout, check=True)
 
     assert (tmp_path / "ready.txt").read_text() == "ready"
+
+
+def test_a_task_cannot_declare_more_than_an_hour_of_environment_startup() -> None:
+    environment = {"command_semantics": CommandSemantics.LINUX_PROCESS, "startup_timeout": 7200.0}
+    with pytest.raises(ValidationError, match="startup_timeout"):
+        EnvironmentRequirements.model_validate(environment)
 
 
 def test_task_environment_resolves_host_values_and_defaults() -> None:
