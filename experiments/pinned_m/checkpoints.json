@@ -1,0 +1,125 @@
+{
+  "producer": {
+    "trainer_revision": "3ab7b422f0b556bf6b46871ed22fa3a1070ed4bf",
+    "optimizer_revision": "420c2e61429d6a0817c0584e76e09a9aea7c149d",
+    "base_muon_source": "https://github.com/marin-community/marin/blob/d4fe68d15e15fd87c5f6aaf52a36e035fcb1435f/experiments/grug/fast_track/grugmuon_stacked.py",
+    "pinned_m_sha256": {
+      "final_norm.py": "13aad21ac8d6cb0caac0aff5e4af63592dd875ec361f367a79b260f1f7229139",
+      "sparrow.patch": "5a7934e92d8d940cf9c929d8d1a12b3c9e18eefdc9e76d38612629883ad3b7c5",
+      "inject.py": "908ebbff9d4bbf432d3b2ef4ce3341edba981f66dc1c060d07af674a32a88059"
+    }
+  },
+  "shared": {
+    "seed": 0,
+    "grad_accum_microbatches": 1,
+    "attn_res_num_blocks": 8,
+    "attn_res_normalize_values": true,
+    "attn_res_scale_logits": true,
+    "variant": "x0281-air",
+    "coefficient_type": "quintic",
+    "backend_steps": 5,
+    "momentum": 0.95,
+    "nesterov": true,
+    "muon_epsilon": 1e-8,
+    "muonc_anneal_decay": 0.2,
+    "muonc_anneal_adamc": 12.5,
+    "adamc_adam_decay": 0.3,
+    "muonc_anneal_decay_floor_frac": 0.05,
+    "muonc_anneal_air": true,
+    "muonc_anneal_decay_lr_steps": 145.16257629560624
+  },
+  "widths": {
+    "512": {
+      "depth": 6,
+      "steps": 10767,
+      "global_batch": 128,
+      "attn_res_block_starts": [0, 1, 2, 3, 4, 5],
+      "learning_rate": 0.01348217482080489,
+      "adam_lr": 0.0031112711124934365,
+      "pinned_radius": 0.9054061594113558,
+      "M": {
+        "endpoint_gb200s": 4,
+        "wandb_id_sha256": "0a9cc050bf78a2942c107750ac30edb617251ac12986d22c904ebe3360208f2e",
+        "manifest_ocdbt_sha256": "49cd571c2e9f7f0fb9482ac68015c13545b0fe10071df48202e2e8656bf8d031",
+        "paloma_macro_loss": 2.847261905670166,
+        "uncheatable_macro_loss": 2.306030035018921
+      },
+      "Pinned M": {
+        "endpoint_gb200s": 4,
+        "wandb_id_sha256": "08234d41d131d8165d648ebc340a73064bf3ff35f6f5e65bd76c13f3a9550ec4",
+        "manifest_ocdbt_sha256": "6071d9f320cb88c5bc02fbbea1b0d245d3c76d7eabc6ed94559e0cfad79ce727",
+        "paloma_macro_loss": 2.842467784881592,
+        "uncheatable_macro_loss": 2.3051657676696777
+      }
+    },
+    "768": {
+      "depth": 8,
+      "steps": 30389,
+      "global_batch": 128,
+      "attn_res_block_starts": [0, 1, 2, 3, 4, 5, 6, 7],
+      "learning_rate": 0.008186222021266292,
+      "adam_lr": 0.00188912815875376,
+      "pinned_radius": 0.9230928031830763,
+      "M": {
+        "endpoint_gb200s": 4,
+        "wandb_id_sha256": "b3804811a3dbc8736cf42bbf510b5e009252fbe3137a4618f4c26b735645886d",
+        "manifest_ocdbt_sha256": "8dc64d4c59b2dad69b7f0cdb0ba06d90b302d7cb55736b6c6676088c0ce5c214",
+        "paloma_macro_loss": 2.5925753116607666,
+        "uncheatable_macro_loss": 2.0453336238861084
+      },
+      "Pinned M": {
+        "endpoint_gb200s": 4,
+        "wandb_id_sha256": "93619d335c30323a30318a9dcf04da85c50c943379f30f849313b0677d9e25d9",
+        "manifest_ocdbt_sha256": "72308baab21a38142315e711a85ddd05b3c28da5ae76506816819063659513e3",
+        "paloma_macro_loss": 2.585873603820801,
+        "uncheatable_macro_loss": 2.042212963104248
+      }
+    },
+    "1024": {
+      "depth": 12,
+      "steps": 39210,
+      "global_batch": 256,
+      "attn_res_block_starts": [0, 1, 3, 4, 6, 7, 9, 10],
+      "learning_rate": 0.007551385838707008,
+      "adam_lr": 0.001742627501240079,
+      "pinned_radius": 0.9669705732344902,
+      "M": {
+        "endpoint_gb200s": 32,
+        "wandb_id_sha256": "cf631a71b6912e13674f87152d9b4d2a687fafadd0a9e5f9325dbeb2c6c88a35",
+        "manifest_ocdbt_sha256": "0ad615a040aca6b1fe5f0159dc1ae4463da6e7b9c872b1265862ff3d7c92ad03",
+        "paloma_macro_loss": 2.3875839710235596,
+        "uncheatable_macro_loss": 1.8442847728729248
+      },
+      "Pinned M": {
+        "endpoint_gb200s": 16,
+        "wandb_id_sha256": "39878fd3d75a168cd6a3328900e80dfb81f6f4e39b28566291190c307ad5a53e",
+        "manifest_ocdbt_sha256": "0e19c2cddf1a45797fe9363f1b0231d78224f7f477700d315bb9289c685480c1",
+        "paloma_macro_loss": 2.3838047981262207,
+        "uncheatable_macro_loss": 1.843233346939087
+      }
+    },
+    "1280": {
+      "depth": 16,
+      "steps": 20023,
+      "global_batch": 1024,
+      "attn_res_block_starts": [0, 2, 4, 6, 8, 10, 12, 14],
+      "learning_rate": 0.010921556342024259,
+      "adam_lr": 0.0025203591558517523,
+      "pinned_radius": 1.0003223352936639,
+      "M": {
+        "endpoint_gb200s": 32,
+        "wandb_id_sha256": "0663f98ecd61f0c4e446a5fe84ececebb99c9d4d3bc52f0caa07f3c00963b469",
+        "manifest_ocdbt_sha256": "3b9a7e9b05c053b5cab54d622efea7bc58104504899b3f6b97e080d967a00d10",
+        "paloma_macro_loss": 2.2575607299804688,
+        "uncheatable_macro_loss": 1.7176618576049805
+      },
+      "Pinned M": {
+        "endpoint_gb200s": 32,
+        "wandb_id_sha256": "e92a615640965420c9ea042794974f31b51f6e27d53f6deaf35fd8192718e898",
+        "manifest_ocdbt_sha256": "f5593c9d1820b9ce2e7c4b986cbe5b29d6dd288cd34c56bdf76b906def6d2c4a",
+        "paloma_macro_loss": 2.2529449462890625,
+        "uncheatable_macro_loss": 1.7150413990020752
+      }
+    }
+  }
+}
