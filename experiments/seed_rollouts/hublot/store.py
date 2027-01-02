@@ -2167,6 +2167,7 @@ class SeedRolloutStore:
                         (original.release IS NULL AND (p.grade IS NULL OR p.outcome IN ('infra_error', 'unavailable')))
                         OR (p.mode = 'chat' AND original.canonical_grade IS NULL
                             AND original.canonical_outcome IN ('infra_error', 'unavailable'))
+                        OR (p.mode = 'agentic' AND original.release IS NOT NULL AND original.canonical_grade IS NULL)
                     ) THEN (
                         SELECT child.rowid
                         FROM rollout_rows child
@@ -2186,6 +2187,14 @@ class SeedRolloutStore:
                                   OR (child.shard_revision = p.manifest_version
                                       AND p.manifest_version > 0 AND COALESCE(cs.in_manifest, 0) = 0)
                               ))
+                              OR (
+                                  p.mode = 'agentic'
+                                  AND original.release IS NOT NULL
+                                  AND original.canonical_grade IS NULL
+                                  AND child.shard_revision = p.shard_revision
+                                  AND substr(child.shard_id, 1, length(p.shard_id) + 2) = p.shard_id || '--'
+                                  AND COALESCE(cs.in_manifest, 0) = 0
+                              )
                           )
                           AND COALESCE(CASE WHEN correction.release IS NULL THEN child.outcome
                                             ELSE correction.canonical_outcome END, '')
