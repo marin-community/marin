@@ -70,8 +70,9 @@ from experiments.post_training.atlas_v2.runner import PerSourceDeps
 from experiments.post_training.atlas_v2.stages.archive import RemoteFile
 from experiments.post_training.atlas_v2.stages.decontaminate import LocalSmokeDecontaminator
 from experiments.post_training.atlas_v2.stages.env_profiling import ControlsSandboxProbe
+from experiments.post_training.task_curation.harbor_hub import acquire_release
 from experiments.post_training.task_curation.harbor_packages import ARCHIVE_SUFFIX, stage_repository_packages
-from experiments.post_training.task_curation.pipeline import HarborRepoSource, UrlSource
+from experiments.post_training.task_curation.pipeline import HarborHubSource, HarborRepoSource, UrlSource
 from experiments.post_training.task_curation.sources import all_sources
 from marin.inference.openai_chat import OpenAIChatClient
 
@@ -81,6 +82,12 @@ CONTROL_JUDGE_MODEL = os.environ.get("CONTROL_JUDGE_MODEL", TOGETHER_MODEL)
 """The model that decides a judge-graded task's golden/noop control; the task's own checklist
 judge is what reads its rubric, so this is the transport model, not the QC reviewer."""
 DAYTONA_KEY_ENV = ACCOUNT_KEY_ENVS[Account.DATA]
+
+
+def _recipe_config(source: Any) -> Any:
+    """The CurationRecipe a declaration exposes, including an evaluation corpus recipe."""
+    config = getattr(source, "config", None)
+    return getattr(config, "recipe", config)
 
 
 class UrlUpstreamFetcher:
@@ -143,21 +150,58 @@ class HarborRepoUpstreamFetcher:
         ]
 
 
+class HarborHubUpstreamFetcher:
+    """Acquire every task archive of a pinned public Harbor Hub release."""
+
+    def __init__(self, sources: dict[tuple[str, str], Any] | None = None) -> None:
+        self._root = Path(tempfile.mkdtemp(prefix="atlas-harbor-hub-"))
+        self._sources = dict(sources or {})
+
+    def handles(self, upstream: UpstreamPin) -> bool:
+        return (upstream.repo, upstream.revision) in self._sources
+
+    def resolve_and_list(
+        self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
+    ) -> tuple[str, list[RemoteFile]]:
+        output = StoragePath(str(self._root / slug(upstream.repo) / upstream.revision.replace(":", "-")))
+        acquire_release(f"{upstream.repo}@{upstream.revision}", output, ())
+        archives = sorted((Path(str(output)) / "tasks").glob(f"*{ARCHIVE_SUFFIX}"))
+        if not archives:
+            raise ValueError(f"{upstream.repo}@{upstream.revision} produced no package archives")
+        revision = upstream.revision.removeprefix("sha256:")[:40]
+        return revision, [
+            RemoteFile(
+                relpath=f"tasks/{archive.name}",
+                open=partial(open, archive, "rb"),
+                expected_sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                expected_bytes=archive.stat().st_size,
+            )
+            for archive in archives
+        ]
+
+
 class HostRoutingUpstreamFetcher:
     """Dispatch an upstream pin to the Hugging Face, Harbor-repository or pinned-URL fetcher."""
 
     def __init__(
-        self, hf: HuggingFaceUpstreamFetcher, url: UrlUpstreamFetcher, harbor: "HarborRepoUpstreamFetcher"
+        self,
+        hf: HuggingFaceUpstreamFetcher,
+        url: UrlUpstreamFetcher,
+        harbor: "HarborRepoUpstreamFetcher",
+        hub: "HarborHubUpstreamFetcher" | None = None,
     ) -> None:
         self._hf = hf
         self._url = url
         self._harbor = harbor
+        self._hub = hub or HarborHubUpstreamFetcher()
 
     def resolve_and_list(
         self, upstream: UpstreamPin, *, files: Sequence[str] | None = None
     ) -> tuple[str, list[RemoteFile]]:
         declared = [str(name) for name in files or ()]
         if upstream.host in (UpstreamHost.URL, UpstreamHost.GITHUB):
+            if self._hub.handles(upstream):
+                return self._hub.resolve_and_list(upstream, files=files)
             return self._url.resolve_and_list(upstream, files=files)
         if upstream.host is UpstreamHost.HF:
             if self._harbor.handles(upstream):
@@ -170,7 +214,7 @@ def _url_sources(sources: dict[str, Any]) -> dict[str, tuple[str, str]]:
     """Map each pinned URL source's declared filename to its URL and digest."""
     files: dict[str, tuple[str, str]] = {}
     for source in sources.values():
-        declared = getattr(getattr(source, "config", None), "source", None)
+        declared = getattr(_recipe_config(source), "source", None)
         if isinstance(declared, UrlSource):
             files[declared.filename] = (declared.url, declared.sha256)
     return files
@@ -232,7 +276,7 @@ def build_deps(storage_root: str, sources: dict[str, Any], daytona_key: str, tog
 
     controls_by_source = {}
     for source_id, source in sources.items():
-        controls = getattr(getattr(source, "config", None), "controls", None)
+        controls = getattr(_recipe_config(source), "controls", None)
         if controls is not None:
             controls_by_source[source_id] = controls
     if control_backend == "local":
@@ -253,10 +297,13 @@ def build_deps(storage_root: str, sources: dict[str, Any], daytona_key: str, tog
         if snapshot_recorder is not None:
             snapshot_recorder.append(recorded_probe)
     harbor_roots: dict[tuple[str, str], str] = {}
+    harbor_hub_sources: dict[tuple[str, str], Any] = {}
     for source in sources.values():
-        declared = getattr(getattr(source, "config", None), "source", None)
+        declared = getattr(_recipe_config(source), "source", None)
         if isinstance(declared, HarborRepoSource):
             harbor_roots[(declared.repo, source.info.subset or "")] = declared.root
+        elif isinstance(declared, HarborHubSource):
+            harbor_hub_sources[(declared.name, declared.revision)] = declared
     return PerSourceDeps(
         store=open_object_store(storage_root),
         license_fetcher=DeclarationLicenseFetcher(sources),
@@ -264,6 +311,7 @@ def build_deps(storage_root: str, sources: dict[str, Any], daytona_key: str, tog
             HuggingFaceUpstreamFetcher(),
             UrlUpstreamFetcher(_url_sources(sources)),
             HarborRepoUpstreamFetcher(harbor_roots),
+            HarborHubUpstreamFetcher(harbor_hub_sources),
         ),
         env_builder=env_builder,
         start_prober=start_prober,

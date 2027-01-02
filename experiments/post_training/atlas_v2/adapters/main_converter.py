@@ -48,6 +48,7 @@ from taskcompendium.runtime.local import LOCK_FILE
 from taskcompendium.runtime.task_grading import grade_answer
 from verifyit.modes.grade_judge import JudgeConnection
 
+from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.post_training.atlas_v2.adapters.daytona_env import GradeExecutionResult
 from experiments.post_training.atlas_v2.models import (
     TASKCOMPENDIUM_SPEC_KEY,
@@ -310,7 +311,11 @@ class MainRecipeRowConverter:
                     "a cohort that lowers its packages needs its own reader"
                 )
             return convert_canonical_cohort_rows(source=raw_source, rows=raw_rows)
-        if not isinstance(raw_source.config, CurationRecipe):
+        config = raw_source.config
+        if isinstance(config, EvaluationCorpusRecipe):
+            raw_source = replace(raw_source, config=config.recipe)
+            config = raw_source.config
+        if not isinstance(config, CurationRecipe):
             return None
         return convert_raw_rows_with_main_recipe(
             source=raw_source,

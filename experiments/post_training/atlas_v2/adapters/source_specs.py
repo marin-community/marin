@@ -31,6 +31,7 @@ from experiments.post_training.atlas_v2.models import (
     sha256_bytes,
     sha256_json,
 )
+from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.post_training.atlas_v2.stages.license_check import LicenseEvidence
 from experiments.post_training.task_curation.images.build import identity_digest
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
@@ -155,6 +156,14 @@ def declared_source_tags(source: RlDataSource[Any]) -> tuple[str, ...]:
     return tuple(source.declaration.tags)
 
 
+def _curation_recipe(source: RlDataSource[Any]) -> CurationRecipe | None:
+    """Return the CurationRecipe a declaration wraps, including an evaluation corpus recipe."""
+    config = source.config
+    if isinstance(config, EvaluationCorpusRecipe):
+        config = config.recipe
+    return config if isinstance(config, CurationRecipe) else None
+
+
 def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -> RLSource:
     """Bind one declaration to the code and grader configuration in this checkout."""
     decl = source.declaration.model_dump(mode="json")
@@ -184,8 +193,8 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
         "config_type": type(source.config).__name__ if source.config is not None else None,
     }
     grader_config: dict[str, Any] = {"family": decl.get("family"), "turns": decl.get("turns")}
-    if isinstance(source.config, CurationRecipe):
-        recipe = source.config
+    recipe = _curation_recipe(source)
+    if recipe is not None:
         declared_files = [str(name) for name in recipe.source.files]
         declared_files.extend(str(name) for extra in (recipe.inputs or {}).values() for name in extra.files)
         converter_config["files"] = sorted(dict.fromkeys(declared_files))
@@ -223,7 +232,9 @@ def convert_rl_data_source(source: RlDataSource[Any], *, spec_commit_sha: str) -
             }
     converter = ConverterSpec(
         name=converter_name,
-        source_format=_infer_source_format(decl, task_format, getattr(source.config, "source", None)),
+        source_format=_infer_source_format(
+            decl, task_format, getattr(recipe, "source", None)
+        ),
         version=converter_version,
         config=converter_config,
     )
@@ -283,8 +294,10 @@ class DeclarationLicenseFetcher:
             receipt.source_id != source_id
             or (receipt.revision != upstream.revision and receipt.revision not in upstream.repo)
         ):
-            return card_license_evidence(upstream, source_id=source_id) or LicenseEvidence(
-                (), None, requires_receipt=True
+            return (
+                card_license_evidence(upstream, source_id=source_id)
+                or harbor_hub_license_evidence(upstream, source_id=source_id)
+                or LicenseEvidence((), None, requires_receipt=True)
             )
         return LicenseEvidence(
             receipt.license_ids,
@@ -329,6 +342,54 @@ def card_license_evidence(upstream: UpstreamPin, *, source_id: str) -> LicenseEv
                 sha256=hashlib.sha256(body).hexdigest(),
                 license_ids=[license_id],
                 quoted_lines=[line],
+            )
+        ],
+        bundled_third_party=False,
+        model_generated_outputs=False,
+    )
+    return LicenseEvidence(
+        receipt.license_ids,
+        url,
+        pinned_receipt=receipt,
+        requires_receipt=True,
+    )
+
+
+
+HARBOR_HUB_PUBLISHER_LICENSES: dict[str, tuple[str, str, str]] = {
+    "terminal-bench/terminal-bench-2-1": (
+        "harbor-framework/terminal-bench-2-1",
+        "12b7565679ce5006230b820666353673a133db93",
+        "Apache License",
+    ),
+}
+"""Publisher repository, pinned commit and licence quote for Harbor Hub releases whose card states no licence."""
+
+
+def harbor_hub_license_evidence(upstream: UpstreamPin, *, source_id: str) -> LicenseEvidence | None:
+    """Resolve a Harbor Hub release's publisher licence from the repository's pinned LICENSE file."""
+    pin = HARBOR_HUB_PUBLISHER_LICENSES.get(upstream.repo)
+    if pin is None:
+        return None
+    repository, commit, quote = pin
+    url = f"https://raw.githubusercontent.com/{repository}/{commit}/LICENSE"
+    with fsspec.open(url, "rb").open() as reader:
+        body = reader.read()
+    if b"Apache License" not in body:
+        return None
+    receipt = LicenseReceipt(
+        source_id=source_id,
+        dataset_id=upstream.repo,
+        revision=upstream.revision,
+        resolved_at=datetime.now(UTC).isoformat(),
+        resolver_version=LICENSE_RESOLVER_VERSION,
+        evidence=[
+            FinestoreLicenseEvidence(
+                url=url,
+                kind="licence_file",
+                sha256=hashlib.sha256(body).hexdigest(),
+                license_ids=["apache-2.0"],
+                quoted_lines=[quote],
             )
         ],
         bundled_third_party=False,
