@@ -11,8 +11,6 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec
 from jaxtyping import PyTree
-from optax import GradientTransformation
-from optax._src.base import init_empty_state
 
 import haliax as hax
 from haliax.nn import Linear
@@ -67,24 +65,6 @@ def label_linear_like_module(module: Any, *, weight_label: str, bias_label: str)
     if not dataclasses.is_dataclass(module):
         raise TypeError(f"Expected a dataclass module for mask labeling, got {type(module)}")
     return dataclasses.replace(module, weight=weight_label, bias=masked_bias)
-
-
-def scan_aware_clip_by_block_rms(threshold: float) -> GradientTransformation:
-    """
-    Version of `optax.clip_by_block_rms` that is aware of scan layers
-    """
-
-    def update_fn(updates, state, params=None, **extra_args):
-        del params
-
-        def _clip_fn(u):
-            clip_denom = hax.maximum(1.0, hax.sqrt(hax.mean(u * u)) / threshold)
-            return u / clip_denom
-
-        updates = scan_aware_tree_map(_clip_fn, updates)
-        return updates, state
-
-    return GradientTransformation(init_empty_state, update_fn)
 
 
 ## utils for muon

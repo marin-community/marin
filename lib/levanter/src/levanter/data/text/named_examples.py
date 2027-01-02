@@ -129,4 +129,5 @@ def named_lm_inputs(
         )
     Pos = Pos.resize(tokens.shape[-1])
     axes = (Pos,) if tokens.ndim == 1 else (_resolve_batch_axis(batch_axis, tokens.shape[0]), Pos)
-    return hax.named(tokens, axes), named_attention_mask_from_grug(example.attn_mask, Pos, batch_axis)
+    inputs = hax.named(tokens, axes), named_attention_mask_from_grug(example.attn_mask, Pos, batch_axis)
+    return hax.auto_sharded(inputs)
