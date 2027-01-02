@@ -2,22 +2,27 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import stat
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import override
 
 import pytest
 from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine, twelve
-from rolloutengine.engine import RolloutEngine
+from lib.taskforge.tests.resources.test_env import MemoryMachine
+from rolloutengine.engine import RolloutEngine, WorkspaceHooks
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
     GradedRollout,
+    Model,
     ModelRequest,
     ModelTurn,
     Rollout,
     RolloutInterrupted,
     RolloutOperation,
+    TaskRolloutSpec,
     TraceMode,
 )
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
@@ -25,6 +30,7 @@ from shellbox.backends.iris.machine import IrisMachine, IrisMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
+    Command,
     ExecSetupFailed,
     ExitReason,
     MachineCancelled,
@@ -41,6 +47,7 @@ from taskcompendium.models import (
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,
+    EnvironmentRequirements,
     GraderMachine,
     ResourceGroups,
     ScriptGrader,
@@ -57,12 +64,88 @@ from taskforge.effects.issues import EnvironmentSetupFailed, OutputBudgetExhaust
 from taskforge.effects.log import EventLog
 from taskforge.harness.protocol import ToolResult as ToolReply
 from taskforge.harness.tools.grade import GradeTool
-from taskforge.lowering import TOOL_HARNESS, LoweringSettings, requirements, rollout_engine
-from taskforge.model.controls import Candidate
+from taskforge.lowering import LoweringSettings, lower, requirements, rollout_engine
+from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
+from taskforge.resources import workspace_guest
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
-from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
-from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
+from taskforge.resources.grading import GradeCandidate, GradingResource, WorkspaceControl, candidate_turns, grade
+from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout, interruption, run_rollout
 from taskforge.stages.author import install_env
+
+
+async def test_exact_chat_grades_candidate_without_claim_metadata() -> None:
+    machines = ShellboxContext()
+    engine = rollout_engine(machines, command_timeout=None)
+    context = ConversationInput(
+        events=(
+            TextMessage(role="user", content="Start with the number 7."),
+            TextMessage(role="assistant", content="I have 7."),
+            TextMessage(role="user", content="What do you get when you add 5?"),
+        )
+    )
+    oracle = inline_resource("solution/answer.txt", b"12")
+    task = arithmetic_task(context=context, resources=ResourceGroups(oracle=(oracle,)))
+    spec = lower(task, LoweringSettings(machine_runtime(), rollout_limits()), machines)
+    assert spec.task.resources.oracle == ()
+    assert task.resources.oracle == (oracle,)
+    claim = '{"defect":"false_accept","deserved_reward":0,"why":"candidate violates the required sum"}'
+
+    async def probe(request: ModelRequest) -> ModelTurn:
+        assert request.messages[0]["content"] == "Start with the number 7."
+        assert "ordinary candidate" in request.messages[-1]["content"]
+        return ModelTurn({"role": "assistant", "content": "12\nADVERSARY_CLAIM " + claim}, (), (), None, "stop")
+
+    resource = RolloutResource(engine, twelve, "claim-test", adversary_model=probe)
+    result = await resource.run(
+        SolverRollout(spec.model_copy(update={"trace": TraceMode.MESSAGES}), 0, 0, "Submit an ordinary candidate.")
+    )
+
+    assert result.grade.reward == 1
+    turn = result.rollout.conversations[0].steps[-1].turn
+    assert turn.message["content"] == "12"
+    assert turn.metadata["adversary_claim"] == claim
+
+
+def test_workspace_archive_restores_task_state_and_changes_outside_workdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path = tmp_path.resolve()
+    filesystem = tmp_path / "filesystem"
+    task_root = filesystem / "work"
+    task_root.mkdir(parents=True)
+    original = task_root / "old-answer"
+    original.write_text("setup file")
+    outside = filesystem / "submission-state"
+    outside.write_text("setup state")
+
+    monkeypatch.setattr(workspace_guest, "inventory", partial(workspace_guest.inventory, filesystem))
+    monkeypatch.setattr(workspace_guest, "process_start_ticks", dict)
+    monkeypatch.setattr(workspace_guest, "excluded_paths", set)
+    staging = tmp_path / "archive"
+    staging.mkdir()
+    (staging / "baseline.json").write_text(json.dumps({"paths": workspace_guest.inventory(), "processes": {}}))
+
+    original.unlink()
+    answer = task_root / "answer"
+    answer.write_text("12")
+    answer.chmod(0o750)
+    link = task_root / "latest"
+    link.symlink_to(answer.name)
+    outside.write_text("finished state")
+    roots = (str(task_root),)
+    workspace_guest.capture(staging, roots, 1_000_000)
+
+    answer.unlink()
+    link.unlink()
+    original.write_text("setup file")
+    outside.write_text("setup state")
+    workspace_guest.restore(staging, roots)
+
+    assert not original.exists()
+    assert answer.read_text() == "12"
+    assert stat.S_IMODE(answer.stat().st_mode) == 0o750
+    assert link.readlink() == Path("answer")
+    assert outside.read_text() == "finished state"
 
 
 def test_candidate_file_calls_do_not_collide_with_conversation_history() -> None:
@@ -330,7 +413,7 @@ async def test_solver_rollout_continues_after_iris_command_timeout(tmp_path: Pat
     )
     spec = rollout_spec(
         task,
-        harness=TOOL_HARNESS,
+        harness=CANDIDATE_REPLAY_HARNESS,
         machine=machine_runtime(),
         tool_turn_timeout=5,
         trace=TraceMode.MESSAGES,
@@ -354,3 +437,75 @@ async def test_solver_rollout_continues_after_iris_command_timeout(tmp_path: Pat
         "exited",
         "12",
     )
+
+
+class _WorkspaceControlWorker(MemoryMachine):
+    def __init__(self, status: int) -> None:
+        super().__init__()
+        self.status = status
+        self.files["/workspace/input.txt"] = b"seed"
+
+    @override
+    async def run(self, command: Command) -> Result:
+        if command.argv[0] == "mktemp":
+            return Result(0, b"/tmp/.shellbox-workspace-test", b"", False, False, ExitReason.EXITED)
+        if command.argv[0] == "rm":
+            return Result(0, b"", b"", False, False, ExitReason.EXITED)
+        assert command.argv[0] == "sh"
+        assert command.cwd == "/workspace"
+        assert self.files["/workspace/input.txt"] == b"seed"
+        assert self.files[command.argv[1]] == b"cp input.txt output.txt"
+        self.files["/workspace/output.txt"] = self.files["/workspace/input.txt"]
+        return Result(self.status, b"", b"", False, False, ExitReason.EXITED)
+
+
+class _WorkspaceControlEngine(Engine):
+    def __init__(self, worker_status: int) -> None:
+        self.worker_status = worker_status
+        self.workers: list[_WorkspaceControlWorker] = []
+
+    @override
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
+        assert rollout_id is not None
+        machine = _WorkspaceControlWorker(self.worker_status)
+        self.workers.append(machine)
+        if workspace is not None:
+            await workspace.prepared(machine)
+            await workspace.finished(machine)
+        reward = float(machine.files.get("/workspace/output.txt") == b"seed")
+        return GradedRollout(Rollout(rollout_id, (), "stop"), GradeResult(Outcome.GRADED, reward))
+
+
+@pytest.mark.parametrize("oracle_exit_code", [0, 1])
+async def test_workspace_controls_grade_a_fresh_reference_run_and_an_untouched_workspace(oracle_exit_code: int) -> None:
+    task = arithmetic_task(
+        environment_requirements=EnvironmentRequirements(working_directory="/workspace"),
+        resources=ResourceGroups(
+            worker=(inline_resource("workspace/input.txt", b"seed"),),
+            oracle=(inline_resource("solution/oracle.sh", b"cp input.txt output.txt"),),
+        ),
+    )
+    spec = rollout_spec(task, machine=machine_runtime())
+    fresh = _WorkspaceControlEngine(oracle_exit_code)
+    resource = GradingResource(FakeEngine(()), "config", fresh_engine=fresh)
+    empty = Candidate("")
+    oracle = await resource.grade(
+        GradeCandidate(spec, empty, fresh_verifier=True, workspace_control=WorkspaceControl.ORACLE)
+    )
+    noop = await resource.grade(
+        GradeCandidate(spec, empty, fresh_verifier=True, workspace_control=WorkspaceControl.NOOP)
+    )
+    assert len(fresh.workers) == 2
+    assert noop.status is Outcome.GRADED and noop.reward == 0
+    if oracle_exit_code:
+        assert oracle.status is Outcome.INVALID_TASK
+    else:
+        assert oracle.status is Outcome.GRADED and oracle.reward == 1
+        assert oracle.diagnostics["workspace_control"] == "workspace_oracle"

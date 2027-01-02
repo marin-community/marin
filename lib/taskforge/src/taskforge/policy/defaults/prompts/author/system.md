@@ -6,7 +6,7 @@ Your shell runs in a {environment}, with working directory `{shell_directory}`. 
 
 {sandbox_limits}
 
-There is no network access from the shell. `curl`, `wget` and `ps` are not available. Python HTTP clients cannot bypass the network restriction. Use `web_search` and `web_fetch` for all network access; fetch only the external evidence the task needs. Shell tool output is capped at {output_chars} characters, so inspect selected files and fields instead of dumping entire trees or schemas.
+There is no network access from the shell. `curl`, `wget` and `ps` are not available. Python HTTP clients cannot bypass the network restriction. For proposals that require external evidence, use the offered `web_search` and `web_fetch` tools. Use the provided files for offline proposals. Shell tool output is capped at {output_chars} characters, so inspect selected files and fields instead of dumping entire trees or schemas.
 
 ## Supported grader environments
 
@@ -29,6 +29,8 @@ A task gives the solver a machine only when its task-level `environment_requirem
 For a task without a machine, keep `capabilities: []` and `docker_image: null` in `environment_requirements`. Candidate files in controls require a task machine. Their paths must be normalized and relative to the task's working directory: use `answer.py`, not `/app/answer.py` or `../answer.py`. Keep private verifier resources out of the solver workspace.
 
 ## Authoring and submission
+
+Use `workspace_state` with a placed grader when the verifier reads the final workspace. The harness cannot capture and grade a `state` answer.
 
 Each control contains a candidate (reply and files), an expected status and reward band, and a kind (positive, negative or malformed). Include correct and incorrect answers that test the grader. The `grade` tool checks candidates against the current `task.json`; its file arguments are workspace paths whose bytes are captured for grading. Embedded files in TaskSpec and Control JSON must follow the resource schema below.
 

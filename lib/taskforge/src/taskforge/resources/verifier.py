@@ -10,7 +10,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
 
-from rolloutengine.engine import RolloutEngine
+from rolloutengine.engine import RolloutEngine, WorkspaceHooks
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from shellbox.machine import Machine, MachineSpec, MachineTerminated
 from shellbox.process_session import await_cleanup, own_cleanup
@@ -97,27 +97,44 @@ class RoundVerifier:
         model: Model,
         rollout_id: str | None,
         verify: Callable[[AsyncExitStack, Verifier], Awaitable[GradeResult]],
+        workspace: WorkspaceHooks | None = None,
     ) -> GradedRollout:
         # A failed verifier is retired immediately. Its close runs outside the rollout deadlines.
         async with AsyncExitStack() as cleanup:
-            return await self.engine.run_task(spec, model, rollout_id=rollout_id, verify=partial(verify, cleanup))
+            return await self.engine.run_task(
+                spec, model, rollout_id=rollout_id, verify=partial(verify, cleanup), workspace=workspace
+            )
 
 
 @dataclass(frozen=True, slots=True)
 class SolverRollouts:
     verifier: RoundVerifier
 
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
-        return await self.verifier.run(spec, model, rollout_id, self.verifier.grade_after_solver)
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
+        return await self.verifier.run(spec, model, rollout_id, self.verifier.grade_after_solver, workspace)
 
 
 @dataclass(frozen=True, slots=True)
 class CandidateReplays:
     verifier: RoundVerifier
 
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         if spec.verifier_machine is None:
-            return await self.verifier.engine.run_task(spec, model, rollout_id=rollout_id)
+            return await self.verifier.engine.run_task(spec, model, rollout_id=rollout_id, workspace=workspace)
         # Admission wait is outside the replay's rollout deadline.
         async with self.verifier.lock:
-            return await self.verifier.run(spec, model, rollout_id, self.verifier.grade)
+            return await self.verifier.run(spec, model, rollout_id, self.verifier.grade, workspace)

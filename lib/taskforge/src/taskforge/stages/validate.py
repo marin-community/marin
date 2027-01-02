@@ -24,7 +24,7 @@ from taskforge.lowering import (
     lowering_settings,
     requirements,
 )
-from taskforge.model.controls import Control
+from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Control
 from taskforge.model.llm import Message, Role
 from taskforge.model.proposal import render
 from taskforge.model.review import (
@@ -33,19 +33,23 @@ from taskforge.model.review import (
     AdversaryStatus,
     Cause,
     ControlResult,
+    DifficultyUse,
     SearchLimit,
     TrialResult,
     ValidationResult,
 )
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Workpiece
+from taskforge.policy import Policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.env import WriteFiles
 from taskforge.resources.execution import close_resource
 from taskforge.resources.grading import GradeCandidate
 from taskforge.resources.rollouts import SolverRollout
+from taskforge.stages.adversary import run_claim
 from taskforge.stages.author import install_env, sandbox_limits
 from taskforge.stages.classify import grade_cause, grader_infra_unavailable, trial_cause
 from taskforge.stages.exits import Validated
+from taskforge.stages.rules import measure_difficulty
 from taskforge.stages.summary import task_manifest
 
 NO_PROPOSAL = "None: the task came from another source without one."
@@ -91,12 +95,22 @@ async def solver_result(ctx: Context, spec: TaskRolloutSpec, trial: int, attempt
 
 
 async def adversary_result(
-    ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources, spec: TaskRolloutSpec, name: str
+    ctx: Context,
+    workpiece: Workpiece,
+    config: TaskforgeConfig,
+    resources: Resources,
+    spec: TaskRolloutSpec,
+    name: str,
+    trial: int,
 ) -> AdversaryResult:
     for retry in range(2):
         result = None
         try:
-            result = await run_adversary(ctx, workpiece, config, resources, spec, name)
+            if config.policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
+                result = await run_adversary(ctx, workpiece, config, resources, spec, name)
+            else:
+                async with ctx.scope(f"adversary:{name}:{trial}"):
+                    result = await run_claim(ctx, resources, spec, name, trial)
         except* Hold as error:
             result = AdversaryResult(name, AdversaryStatus.FAILED, (), failure_reasons(error))
         except* EnvironmentSetupFailed as error:
@@ -238,6 +252,16 @@ async def run_adversary(
         await close_resource(env.close, ctx.emit)
 
 
+def adversary_attempts(policy: Policy) -> int:
+    """Return the attempt count for each brief. Legacy role sessions already search within one invocation."""
+    if policy.setting("sandbox.agent_harness", str) == CANDIDATE_REPLAY_HARNESS:
+        return 1
+    count = policy.setting("adversary.attempts", int)
+    if count < 1:
+        raise ValueError("Adversary rollouts require at least one attempt per brief")
+    return count
+
+
 async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Validated:
     submission = workpiece.submission
     if submission is None:
@@ -245,7 +269,8 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     settings = lowering_settings(config.policy)
     task = submission.task
     try:
-        spec = lower(task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})
+        engine = resources.verifiers.engine if resources.verifiers is not None else None
+        spec = lower(task, settings, resources.machines, engine=engine).model_copy(update={"trace": TraceMode.MESSAGES})
     except (ValueError, NotImplementedError) as error:
         return Validated(
             ValidationResult(
@@ -260,23 +285,35 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     k = config.policy.setting("solver.k", int)
     if k < 1:
         raise ValueError("Validation needs at least one solver trial")
+    attempts_per_brief = adversary_attempts(config.policy)
     async with ctx.scope("validate"):
         ctx.observe(Resolved, grader_infra_unavailable)
+        serial = resources.serial_validation
         async with asyncio.TaskGroup() as group:
             controls = [
                 group.create_task(control_result(ctx, spec, index, control))
                 for index, control in enumerate(submission.controls)
             ]
+            if serial:
+                await asyncio.gather(*controls)
             solver = [group.create_task(solver_result(ctx, spec, trial, len(workpiece.evidence))) for trial in range(k)]
+            if serial:
+                await asyncio.gather(*solver)
             adversary = [
-                group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name))
-                for name in config.policy.setting("adversary.roster", tuple)
+                group.create_task(adversary_result(ctx, workpiece, config, resources, spec, name, -1 - index))
+                for index, name in enumerate(
+                    name for name in config.policy.setting("adversary.roster", tuple) for _ in range(attempts_per_brief)
+                )
             ]
+        trials = tuple(trial.result() for trial in solver)
         return Validated(
             ValidationResult(
                 submission.digest,
-                tuple(trial.result() for trial in solver),
+                trials,
                 tuple(control.result() for control in controls),
                 tuple(result.result() for result in adversary),
+                difficulty=(
+                    measure_difficulty(trials, config.band) if config.band.use is DifficultyUse.MEASUREMENT else None
+                ),
             )
         )

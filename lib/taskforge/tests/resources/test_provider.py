@@ -14,7 +14,7 @@ from taskforge.llm.client import Attempt, AttemptOutcome, ModelRequestRejected, 
 from taskforge.llm.glm_client import FixedEndpoint, GlmClient, GlmEndpoint, Pool
 from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
 from taskforge.policy import load_policy
-from taskforge.resources.provider import WaitingBackend
+from taskforge.resources.provider import ModelAdmission, WaitingBackend
 from taskforge.wiring import provider_policy
 
 
@@ -52,6 +52,34 @@ async def test_busy_provider_waits_past_eight_attempts_with_capped_backoff() -> 
     assert result.content == "answer" and len(backend.calls) == 13
     assert len(result.attempts) == 12
     assert max(time.waits) == 120 and time.waits[:4] == [1, 2, 4, 8]
+
+
+async def test_scheduler_backpressure_defers_the_first_stream() -> None:
+    backend = Backend((provider_completion(),))
+    time = Time()
+    sampled = []
+
+    async def metrics(url: str) -> str:
+        assert url == "/metrics"
+        sampled.append(time.now)
+        return f'vllm:num_requests_waiting{{model="test"}} {int(time.now < 2)}'
+
+    waiting = WaitingBackend(
+        backend,
+        10,
+        1,
+        4,
+        2,
+        admission=ModelAdmission(1, "/metrics"),
+        read_metrics=metrics,
+        clock=time.clock,
+        sleep=time.sleep,
+    )
+    result = await waiting.complete((), LLMPolicy())
+
+    assert len(backend.calls) == 1
+    assert sampled == [0.0, 3.0]
+    assert [attempt.outcome for attempt in result.attempts] == [AttemptOutcome.BACKPRESSURE] * 2
 
 
 async def test_busy_provider_stops_at_window_not_attempt_count() -> None:

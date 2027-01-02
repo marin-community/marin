@@ -21,6 +21,8 @@ class Cause(StrEnum):
     AGENT_TIMEOUT = "agent_timeout"
     BUDGET_EXHAUSTED = "budget_exhausted"
     GENERATION_LIMIT = "generation_limit"
+    FLAKY_GRADER = "flaky_grader"
+    GRADER_DEFECT = "grader_defect"
     GRADER_TIMEOUT = "grader_timeout"
     GRADER_MISSING_REWARD = "grader_missing_reward"
     GRADER_EMPTY_REWARD = "grader_empty_reward"
@@ -40,6 +42,11 @@ class BandOutcome(StrEnum):
     TOO_HARD = "too_hard"
 
 
+class DifficultyUse(StrEnum):
+    ADMISSION = "admission"
+    MEASUREMENT = "measurement"
+
+
 class RejectKind(StrEnum):
     TASK = "task"
     BUDGET = "budget"
@@ -48,7 +55,7 @@ class RejectKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Accept:
-    band: BandOutcome
+    band: BandOutcome | None
     reasons: tuple[str, ...] = ()
     revert: bool = False
     kind: Literal["accept"] = "accept"
@@ -102,6 +109,7 @@ class BandRules:
     low: float
     high: float
     accepted: frozenset[BandOutcome]
+    use: DifficultyUse = DifficultyUse.ADMISSION
 
     def __post_init__(self) -> None:
         if not 0 <= self.low <= self.high <= 1:
@@ -125,6 +133,13 @@ class TrialResult:
 
 
 @dataclass(frozen=True, slots=True)
+class Difficulty:
+    counterpart_pass_rate: float
+    band: BandOutcome
+    measured_trials: int
+
+
+@dataclass(frozen=True, slots=True)
 class ControlResult:
     index: int
     grade: GradeResult | None
@@ -136,10 +151,16 @@ class ControlResult:
 class AdversaryFinding:
     claim: str
     candidate: Candidate
-    expected: RewardBand
+    expected: RewardBand | None
     grade: GradeResult | None
     met: bool
     cause: Cause | None = None
+    fresh_grade: GradeResult | None = None
+    deserved_reward: float | None = None
+    brief: str = ""
+    defect: str = ""
+    evidence_sha256: str = ""
+    corroboration: str = ""
 
 
 class AdversaryStatus(StrEnum):
@@ -187,6 +208,7 @@ class ValidationResult:
     adversary: tuple[AdversaryResult, ...]
     lowering_error: str | None = None
     lowering_cause: Cause | None = None
+    difficulty: Difficulty | None = None
 
 
 @dataclass(frozen=True, slots=True)

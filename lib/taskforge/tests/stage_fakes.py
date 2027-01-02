@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import override
 
+from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.models import (
     GradedRollout,
     Model,
@@ -71,7 +72,14 @@ class SolverEngine(Engine):
         self.ready = asyncio.Event()
 
     @override
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         assert rollout_id is not None
         self.started.append(rollout_id)
         if len(self.started) == self.count:
@@ -89,7 +97,14 @@ class CandidateEngine(Engine):
     result: GradeResult | None = None
 
     @override
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         turn = await model(ModelRequest((), {}))
         return GradedRollout(
             Rollout(rollout_id or "grade", (), "stop"),

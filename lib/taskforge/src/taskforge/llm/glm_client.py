@@ -73,6 +73,7 @@ from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionChunk
 from pydantic import BaseModel
 from rigging.timing import ExponentialBackoff
+from rolloutengine.agents.model_relay import VllmTokenizer
 
 from taskforge.llm.client import (
     RETRYABLE_STATUSES,
@@ -89,6 +90,7 @@ from taskforge.llm.client import (
 )
 from taskforge.llm.policy import (
     CONTINUE_FINAL_MESSAGE_FIELDS,
+    EffortPlacement,
     LLMPolicy,
     LLMProviderConfig,
     Message,
@@ -231,6 +233,7 @@ def request_kwargs(
     max_tokens: int | None,
     policy: LLMPolicy,
     request_fields: Mapping[str, object],
+    effort: EffortPlacement = EffortPlacement.CHAT_TEMPLATE,
 ) -> dict[str, Any]:
     """Build the exact ``chat.completions.create`` arguments the client sends.
 
@@ -242,7 +245,22 @@ def request_kwargs(
             key: value for key, value in request_fields.items() if key not in ("max_tokens", "max_completion_tokens")
         }
     sdk_fields = {key: value for key, value in request_fields.items() if key in SDK_REQUEST_FIELDS}
+    if sdk_fields.get("tools") in ([], ()):
+        del sdk_fields["tools"]
     extra_fields = {key: value for key, value in request_fields.items() if key not in SDK_REQUEST_FIELDS}
+    fields = extra_fields.pop("chat_template_kwargs", {})
+    if not isinstance(fields, Mapping):
+        raise ValueError("chat_template_kwargs must be an object")
+    template: dict[str, object] = dict(fields)
+    effort_value = extra_fields.pop(
+        "reasoning_effort", template.pop("reasoning_effort", policy.template_kwargs()["reasoning_effort"])
+    )
+    if effort is EffortPlacement.TOP_LEVEL:
+        extra_fields["reasoning_effort"] = effort_value
+    else:
+        template["reasoning_effort"] = effort_value
+    if template:
+        extra_fields["chat_template_kwargs"] = template
     return {
         "model": model,
         "messages": list(messages),
@@ -251,7 +269,7 @@ def request_kwargs(
         "stream": True,
         "stream_options": {"include_usage": True},
         **sdk_fields,
-        "extra_body": {"chat_template_kwargs": policy.template_kwargs(), **extra_fields},
+        "extra_body": extra_fields,
     }
 
 
@@ -281,9 +299,16 @@ class GlmClient:
             pool size and the structured-call repair budget.
     """
 
-    def __init__(self, source: EndpointSource, provider: LLMProviderConfig, limit_output: bool = True) -> None:
+    def __init__(
+        self,
+        source: EndpointSource,
+        provider: LLMProviderConfig,
+        limit_output: bool = True,
+        effort: EffortPlacement = EffortPlacement.CHAT_TEMPLATE,
+    ) -> None:
         self._source = source
         self._limit_output = limit_output
+        self._effort = effort
         self._provider = provider
         self._backoff = ExponentialBackoff(
             initial=provider.backoff_initial, maximum=provider.backoff_maximum, factor=provider.backoff_factor
@@ -293,8 +318,8 @@ class GlmClient:
         self._retired: dict[asyncio.AbstractEventLoop, list[_LoopPool]] = {}
         self._pool_reset_at = -POOL_RESET_INTERVAL
 
-    def __reduce__(self) -> tuple[type[Self], tuple[EndpointSource, LLMProviderConfig, bool]]:
-        return type(self), (self._source, self._provider, self._limit_output)
+    def __reduce__(self) -> tuple[type[Self], tuple[EndpointSource, LLMProviderConfig, bool, EffortPlacement]]:
+        return type(self), (self._source, self._provider, self._limit_output, self._effort)
 
     @property
     def model(self) -> str:
@@ -388,6 +413,20 @@ class GlmClient:
             if not pool.in_flight and pool in retired:
                 retired.remove(pool)
                 await pool.http.aclose()
+
+    async def metrics_text(self, url: str) -> str:
+        self._refresh_endpoint()
+        if url.startswith("/"):
+            url = self._endpoint.base_url.removesuffix(API_ROOT) + url
+        async with self._leased() as (_, http):
+            response = await http.get(url, timeout=CONNECT_TIMEOUT)
+            response.raise_for_status()
+            return response.text
+
+    async def tokenize(self, payload: dict[str, Any]) -> Any:
+        self._refresh_endpoint()
+        async with self._leased() as (sdk, _):
+            return await VllmTokenizer(sdk, self.model)(payload)
 
     def _sdk_client(self, endpoint: GlmEndpoint, http: httpx.AsyncClient) -> openai.AsyncOpenAI:
         timeout = httpx.Timeout(
@@ -499,7 +538,7 @@ class GlmClient:
     ) -> _Segment:
         """Stream a chat-completions request through ``_retrying``, appending each attempt to ``attempts``."""
         limit = policy.max_tokens if self._limit_output else None
-        kwargs = request_kwargs(self._provider.model, messages, limit, policy, request_fields)
+        kwargs = request_kwargs(self._provider.model, messages, limit, policy, request_fields, self._effort)
 
         async def send(events: list[str]) -> _Segment:
             return await self._stream(kwargs, events)
@@ -639,14 +678,16 @@ class GlmClient:
             raise _AttemptFailed(AttemptOutcome.INCOMPLETE_STREAM, "stream lacked finish_reason or usage")
         choice = snapshot.choices[0]
         message = choice.message
+        tool_calls = []
+        for call in message.tool_calls or ():
+            if call.type != "function" or not call.id or call.function is None or not call.function.name:
+                raise _AttemptFailed(AttemptOutcome.STREAM_ERROR, "stream ended with an incomplete function tool call")
+            tool_calls.append(ToolCall(id=call.id, name=call.function.name, arguments=call.function.arguments or ""))
         return _Segment(
             content=message.content or "",
             # The SDK merges deltas as dicts, so vLLM's extra ``reasoning`` field arrives concatenated.
             reasoning=(message.model_extra or {}).get("reasoning") or "",
-            tool_calls=tuple(
-                ToolCall(id=call.id, name=call.function.name, arguments=call.function.arguments or "")
-                for call in message.tool_calls or ()
-            ),
+            tool_calls=tuple(tool_calls),
             finish_reason=FinishReason(choice.finish_reason),
             usage=_usage(snapshot.usage),
             ttft=ttft,

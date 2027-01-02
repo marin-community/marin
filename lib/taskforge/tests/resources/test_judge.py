@@ -3,6 +3,7 @@
 
 import asyncio
 from dataclasses import replace
+from typing import Literal
 
 import pytest
 from lib.taskforge.tests.fake_resources import resources
@@ -20,7 +21,7 @@ from taskforge.effects.issues import Restart
 from taskforge.effects.log import EventLog
 from taskforge.lowering import InvalidTaskSpec, lower, lowering_settings, requirements, rollout_engine
 from taskforge.model.controls import Candidate
-from taskforge.model.llm import Completion
+from taskforge.model.llm import Completion, Role
 from taskforge.policy import load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.resources.grading import GradeCandidate, GradingResource
@@ -75,8 +76,20 @@ async def test_host_judge_preserves_provider_exhaustion_without_sdk_retry() -> N
     assert len(client.requests) == 1
 
 
-@pytest.mark.parametrize("rubric", ["reference", "checklist", "labels", "responses"])
-async def test_host_judge_records_inference_and_replays_without_provider(rubric: str) -> None:
+@pytest.mark.parametrize(
+    ("rubric", "system_role"),
+    [
+        ("reference", "system"),
+        ("checklist", "system"),
+        ("labels", "system"),
+        ("responses", "system"),
+        ("labels", "developer"),
+        ("responses", "developer"),
+    ],
+)
+async def test_host_judge_records_inference_and_replays_without_provider(
+    rubric: str, system_role: Literal["system", "developer"]
+) -> None:
     # Full S 20261108: judge endpoint/model omissions held 11 authored tasks.
     labels = rubric in {"labels", "responses"}
     judge = JudgeSpec(
@@ -86,6 +99,8 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
         exact_gate=False,
         api="responses" if rubric == "responses" else "chat_completions",
         label_scores={"PASS": 1.0, "FAIL": 0.0},
+        system_prompt="Evaluate the candidate's arithmetic." if labels else "",
+        system_role=system_role,
         prompt_template="Reference: {reference}; candidate: {candidate}",
     )
     task = arithmetic_task(grader=verifyit_package(judge).grader)
@@ -113,6 +128,11 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
             if isinstance(record.event, Resolved) and isinstance(record.event.request, InferenceRequest)
         ]
         assert recorded[-1].replayed is replay
+        if labels:
+            request = recorded[-1].request
+            assert isinstance(request, InferenceRequest)
+            assert request.messages[0].role is Role.SYSTEM
+            assert request.messages[0].content == judge.system_prompt
         history = log.records
 
 

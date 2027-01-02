@@ -30,6 +30,8 @@ CAUSE_DECISIONS = MappingProxyType(
         Cause.NO_GRADE: Retry,
         Cause.BUDGET_EXHAUSTED: Reject,
         Cause.GENERATION_LIMIT: Incomplete,
+        Cause.FLAKY_GRADER: Modify,
+        Cause.GRADER_DEFECT: Modify,
         Cause.GRADER_MISSING_REWARD: Modify,
         Cause.GRADER_EMPTY_REWARD: Modify,
         Cause.GRADER_INVALID_REWARD: Modify,

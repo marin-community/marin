@@ -5,13 +5,18 @@
 
 """Bind authored tasks to Taskforge's machine factories and RolloutEngine limits."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from rolloutengine.agents.pi.agent import PI_HARNESS
+from rolloutengine.agents.pi.worker import WORKER_PI_HARNESS
 from rolloutengine.engine import RolloutEngine
+from rolloutengine.harness.core import Harness
+from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
 from rolloutengine.models import RolloutLimits, TaskRolloutSpec
-from rolloutengine.validation import task_machine_reason
+from rolloutengine.validation import UnsupportedAnswerType, task_machine_reason
 from shellbox.context import ShellboxContext
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, CommandSemantics, NetworkPolicy, PackageSpec
 from shellbox.requirements import MachineRuntimeSpec
@@ -33,13 +38,11 @@ from verifyit.grade import InvalidTask
 from verifyit.judge_contract import validate_judge_spec
 from verifyit.modes.grade_judge import JudgeConnection
 
-from taskforge.model.controls import Candidate
+from taskforge.model.controls import CANDIDATE_REPLAY_HARNESS, Candidate
 from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy
 
 SANDBOX_SCHEDULING_TIMEOUT = 1800
 SHELL_CAPABILITY = "shell"
-TOOL_HARNESS = "tools"
-"""The harness every Taskforge spec selects: a shell tool on the task machine, or a plain conversation without one."""
 
 
 def grading_environment(task: TaskSpec) -> EnvironmentRequirements | None:
@@ -109,13 +112,25 @@ def verifier_timeout(grader: Grader) -> float:
     return SANDBOX_SCHEDULING_TIMEOUT + grader.timeout if isinstance(grader, ScriptGrader) else IN_PROCESS_GRADER_TIMEOUT
 
 
-def rollout_engine(machines: ShellboxContext, *, command_timeout: float | None) -> RolloutEngine:
+def rollout_engine(
+    machines: ShellboxContext,
+    *,
+    command_timeout: float | None,
+    agents: Mapping[str, Harness] | None = None,
+) -> RolloutEngine:
     """Build the rollout engine used by Taskforge's shell tasks.
 
     ``command_timeout`` bounds each shell command of a turn; ``None`` leaves it to the turn deadlines.
     ``RolloutEngine.check`` requires it to be shorter than a spec's ``tool_turn_timeout`` when both are set.
     """
-    return RolloutEngine(machines, {TOOL_HARNESS: ShellHarness(command_timeout=command_timeout)})
+    return RolloutEngine(
+        machines,
+        {
+            CANDIDATE_REPLAY_HARNESS: ShellHarness(command_timeout=command_timeout),
+            EXACT_CHAT_HARNESS: ExactChatHarness(),
+            **(agents or {}),
+        },
+    )
 
 
 def machine_runtime(runtime: MachineRuntimeSpec, requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
@@ -162,6 +177,9 @@ class LoweringSettings:
     judge_model: str = ""
     source_images: frozenset[str] = frozenset()
     source_identity: tuple[str, str] | None = None
+    task_images: frozenset[str] = frozenset()
+    agent_harness: str = CANDIDATE_REPLAY_HARNESS
+    pi_images: frozenset[str] = frozenset()
 
 
 def lowering_settings(policy: Policy) -> LoweringSettings:
@@ -189,12 +207,24 @@ def lowering_settings(policy: Policy) -> LoweringSettings:
         cleanup_timeout=None,
     )
     task_id = policy.setting(SOURCE_TASK_ID, str)
+    images = frozenset(policy.setting("sandbox.task_images", tuple))
+    if any(not re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", image) for image in images):
+        raise ValueError("sandbox.task_images must contain only pinned image references")
+    agent_harness = policy.setting("sandbox.agent_harness", str)
+    if agent_harness not in (CANDIDATE_REPLAY_HARNESS, WORKER_PI_HARNESS):
+        raise ValueError(f"Unknown default task-machine harness: {agent_harness}")
+    pi_images = frozenset(policy.setting("sandbox.pi_images", tuple))
+    if not pi_images.issubset(images) or (pi_images and agent_harness != WORKER_PI_HARNESS):
+        raise ValueError("sandbox.pi_images requires worker-pi and must be a subset of sandbox.task_images")
     return LoweringSettings(
         runtime,
         limits,
         policy.setting("judge.model", str),
         frozenset(policy.setting(SOURCE_IMAGES, tuple)),
         (task_id, policy.setting(SOURCE_TASK_SOURCE, str)) if task_id else None,
+        images,
+        agent_harness,
+        pi_images,
     )
 
 
@@ -210,25 +240,33 @@ def check_identity(task: TaskSpec, settings: LoweringSettings) -> None:
         )
 
 
-def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
-    """Refuse a container image the run does not admit.
+def admitted_images(source_images: frozenset[str], task_images: frozenset[str]) -> frozenset[str]:
+    """Return the image choices shared by authoring and lowering."""
+    if source_images and task_images:
+        return source_images & task_images
+    return source_images or task_images or frozenset({GRADER_BASE_IMAGE})
 
-    A task from another source may use only its source's own images, the pinned image included only when
-    the source used it. A generated task's grader may use the pinned image; its own image is left to the
-    machine factory.
-    """
-    admitted = tuple(sorted(settings.source_images)) or (GRADER_BASE_IMAGE,)
+
+def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
+    """Enforce source and run image pins for both task and verifier machines."""
+    admitted = admitted_images(settings.source_images, settings.task_images)
     grader = grading_environment(task)
     if grader is not None and grader.docker_image not in (None, *admitted):
         raise InvalidTaskSpec(
-            f"grader image must be {' or '.join(admitted)}, or null for ShellSim; got {grader.docker_image}"
+            f"grader image must be {' or '.join(sorted(admitted))}, or null for ShellSim; got {grader.docker_image}"
         )
     image = task.environment_requirements.docker_image
-    if settings.source_images and image not in (None, *admitted):
-        raise InvalidTaskSpec(f"task image must be {' or '.join(admitted)}, or null for ShellSim; got {image}")
+    if (settings.source_images or settings.task_images) and image not in (None, *admitted):
+        raise InvalidTaskSpec(f"task image must be {' or '.join(sorted(admitted))}, or null for ShellSim; got {image}")
 
 
-def lower(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext) -> TaskRolloutSpec:
+def lower(
+    task: TaskSpec,
+    settings: LoweringSettings,
+    machines: ShellboxContext,
+    *,
+    engine: RolloutEngine | None = None,
+) -> TaskRolloutSpec:
     """Lower with shared budgets and only the machines the task requires."""
     check_authored(task)
     judge = judge_spec(task.grader)
@@ -253,17 +291,28 @@ def lower(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext)
     task = _hosted_task(task)
     environment = task.environment_requirements
     grading = grading_environment(task)
+    task_machine = (
+        machine_runtime(settings.runtime, environment) if SHELL_CAPABILITY in environment.capabilities else None
+    )
+    if task_machine is None:
+        task = task.model_copy(update={"resources": task.resources.model_copy(update={"oracle": ()})})
+        harness = EXACT_CHAT_HARNESS
+    elif environment.docker_image in settings.pi_images:
+        harness = PI_HARNESS
+    else:
+        harness = settings.agent_harness
     spec = TaskRolloutSpec(
         task=task,
-        harness=TOOL_HARNESS,
+        harness=harness,
         judge_connection=connection,
-        task_machine=(
-            machine_runtime(settings.runtime, environment) if SHELL_CAPABILITY in environment.capabilities else None
-        ),
+        task_machine=task_machine,
         verifier_machine=None if grading is None else machine_runtime(settings.runtime, grading),
         limits=settings.limits.model_copy(update={"verifier_timeout": timeout}),
     )
-    rollout_engine(machines, command_timeout=None).check(spec)
+    try:
+        (engine or rollout_engine(machines, command_timeout=None)).check(spec)
+    except UnsupportedAnswerType as error:
+        raise InvalidTaskSpec(str(error)) from error
     return spec
 
 

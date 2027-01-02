@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import override
 
+from rolloutengine.engine import RolloutEngine
 from shellbox.context import ShellboxContext
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource
@@ -53,6 +54,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
     task_path: str
     machines: ShellboxContext
     settings: LoweringSettings
+    engine: RolloutEngine | None = None
     name = "grade"
     description = "Grade a candidate reply and workspace files against the current task draft."
     args_type = CandidateArgs
@@ -66,7 +68,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
         except (ValueError, *FILE_ERRORS) as error:
             return ToolResult(f"Cannot grade draft: {error}")
         try:
-            spec = lower(task, self.settings, self.machines)
+            spec = lower(task, self.settings, self.machines, engine=self.engine)
         except InvalidTaskSpec as error:
             return ToolResult(f"Cannot grade draft: {error}")
         except (ValueError, NotImplementedError) as error:

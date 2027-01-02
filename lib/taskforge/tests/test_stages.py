@@ -13,6 +13,7 @@ import pytest
 from jsonschema import Draft202012Validator, ValidationError
 from lib.taskforge.tests.fake_resources import resources
 from lib.taskforge.tests.stage_fakes import CandidateEngine, Environments, RecordingHarness, SolverEngine, solver_model
+from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
@@ -20,7 +21,7 @@ from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
 from shellbox.machine import ExitReason, Result
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.models import AnswerType, EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.arms import decided, validated
@@ -75,7 +76,7 @@ from taskforge.stages.author import author
 from taskforge.stages.classify import grade_cause, replayable_grade
 from taskforge.stages.exits import Decided, Validated
 from taskforge.stages.review import review
-from taskforge.stages.rules import NO_CONTROLS, default_review
+from taskforge.stages.rules import NO_CONTROLS, default_review, measure_difficulty
 from taskforge.stages.validate import adversary_result, claim_result, control_result, solver_result, validate
 from taskforge.wiring import build_config, install, submit_gate
 
@@ -176,6 +177,7 @@ async def test_author_new_session_and_failed_harness_close_environment(
     await ctx.drain()
     assert harness.session is not None
     assert harness.client is author_client
+    assert {tool.name for tool in harness.session.tool_schemas}.isdisjoint({"web_search", "web_fetch"})
     assert harness.session.messages[-1].content == config(harness).policy.prompt("author.user").render(
         proposal=render(author_proposal)
     )
@@ -251,6 +253,14 @@ def test_submit_gate_returns_a_source_task_whose_id_changed_to_the_author(workpi
     assert submit_gate(original, settings=settings, machines=ShellboxContext()) == ()
 
 
+def test_submit_gate_returns_an_unsupported_state_answer_to_the_author(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    task = arithmetic_task(answer_type=AnswerType.STATE, environment_requirements=requirements(image=None))
+    submission = replace(workpiece.submission, task=task)
+    (finding,) = submit_gate(submission, settings=lowering_settings(config().policy), machines=ShellboxContext())
+    assert "does not capture a state answer" in finding
+
+
 async def test_validate_returns_a_source_task_whose_id_changed_to_the_author(workpiece: Workpiece) -> None:
     assert workpiece.submission is not None
     original = workpiece.submission
@@ -270,7 +280,14 @@ class SetupFails(Engine):
     """A task whose environment's setup command fails on every machine, for rollouts and grades alike."""
 
     @override
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         error = RolloutInterrupted(Rollout(rollout_id or "setup", (), "interrupted"), RolloutOperation.START)
         raise error from MachineSetupError(
             "git clone", Result(128, b"", b"fatal: could not read from remote", False, False, ExitReason.EXITED)
@@ -646,7 +663,7 @@ async def test_adversary_prompt_uses_manifest_for_large_resources(workpiece: Wor
     setup = adversary_config(harness)
     ctx = Context(log=EventLog())
     bundle = resources(ctx)
-    await adversary_result(ctx, workpiece, setup, bundle, rollout_spec(task), "finder")
+    await adversary_result(ctx, workpiece, setup, bundle, rollout_spec(task), "finder", -1)
     await ctx.drain()
     assert harness.session is not None
     prompt = harness.session.messages[-1].content
@@ -749,7 +766,7 @@ async def test_output_budget_retry(workpiece: Workpiece, solver: bool, failures:
         harness = RecordingHarness(outcome)
         harness.run = run
         setup = replace(config(), adversaries={"finder": harness}, tools={"finder": {}})
-        result = await adversary_result(ctx, workpiece, setup, bundle, rollout_spec(arithmetic_task()), "finder")
+        result = await adversary_result(ctx, workpiece, setup, bundle, rollout_spec(arithmetic_task()), "finder", -1)
         if failures == 2:
             assert (result.status, result.limit, result.findings) == (
                 AdversaryStatus.EXHAUSTED,
@@ -915,6 +932,34 @@ def test_grader_failure_classification_and_repair(workpiece: Workpiece, failure:
     )
 
 
+@pytest.mark.parametrize(
+    "reward,cause,expected_rate,expected_band",
+    [
+        (0.0, None, 0.0, BandOutcome.TOO_HARD),
+        (1.0, None, 1.0, BandOutcome.TOO_EASY),
+        (None, Cause.BUDGET_EXHAUSTED, 0.0, BandOutcome.TOO_HARD),
+        (None, Cause.AGENT_TIMEOUT, 0.0, BandOutcome.TOO_HARD),
+    ],
+)
+def test_difficulty_is_a_signal_with_the_pilot_policy(
+    workpiece: Workpiece,
+    reward: float | None,
+    cause: Cause | None,
+    expected_rate: float,
+    expected_band: BandOutcome,
+) -> None:
+    setup = build_config(load_policy(DEFAULTS_DIR).overlaid({"band.use": "measurement"}), "S", ShellboxContext())
+    grade = GradeResult(Outcome.GRADED, reward) if reward is not None else None
+    result = replace(evidence(), solver=(TrialResult(0, grade, cause),))
+    observation = measure_difficulty(result.solver, setup.band)
+    assert observation is not None
+    assert (observation.counterpart_pass_rate, observation.band) == (expected_rate, expected_band)
+    result = replace(result, difficulty=observation)
+    assert isinstance(default_review(workpiece.with_(evidence=(result,)), setup.band, setup.budget), Accept)
+    broken = replace(result, controls=(ControlResult(0, GradeResult(Outcome.GRADED, 0), False),))
+    assert isinstance(default_review(workpiece.with_(evidence=(broken,)), setup.band, setup.budget), Modify)
+
+
 # Pilot 20261108k T: generation_limit was held; the incident report did not identify its workpiece.
 @pytest.mark.parametrize("grade", [None, GradeResult(Outcome.GRADED, 1)])
 def test_generation_limit_is_failed_solver_evidence(workpiece: Workpiece, grade: GradeResult | None) -> None:
@@ -978,7 +1023,7 @@ async def test_adversary_window_exhaustion_passes_and_notes_only_an_accept(
     )
     ctx = Context(log=EventLog())
     bundle = replace(resources(ctx), role_inference={"adversary": client})
-    result = await adversary_result(ctx, workpiece, setup, bundle, rollout_spec(arithmetic_task()), "finder")
+    result = await adversary_result(ctx, workpiece, setup, bundle, rollout_spec(arithmetic_task()), "finder", -1)
     assert (result.status, result.limit, result.findings) == (AdversaryStatus.EXHAUSTED, SearchLimit.CONTEXT_WINDOW, ())
     (note,) = result.reasons
     assert "ran out" in note and "context window" in note

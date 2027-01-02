@@ -12,6 +12,7 @@ from functools import partial
 
 import httpx
 from pydantic import TypeAdapter
+from rolloutengine.engine import WorkspaceHooks
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 
 from taskforge.effects.context import Context
@@ -34,10 +35,23 @@ class JudgeEngine:
     ctx: Context
     client: InferenceClient
 
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         connection = spec.judge_connection
+
+        async def execute(spec: TaskRolloutSpec) -> GradedRollout:
+            if workspace is None:
+                return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+            return await self.engine.run_task(spec, model, rollout_id=rollout_id, workspace=workspace)
+
         if connection is None:
-            return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+            return await execute(spec)
         loop = asyncio.get_running_loop()
         sample = 0
         pending: Future[dict] | None = None
@@ -48,7 +62,11 @@ class JudgeEngine:
             wire = payload["input"] if responses else payload["messages"]
             if isinstance(wire, str):
                 wire = [{"role": "user", "content": wire}]
-            messages = tuple(Message(Role(message["role"]), message["content"]) for message in wire)
+            # VerifyIt allows either role for its system prompt. Served judges use the system role.
+            messages = tuple(
+                Message(Role.SYSTEM if message["role"] == "developer" else Role(message["role"]), message["content"])
+                for message in wire
+            )
             sampling = TypeAdapter(LLMPolicy).validate_python(
                 {
                     "max_tokens": payload["max_output_tokens" if responses else "max_completion_tokens"],
@@ -122,7 +140,7 @@ class JudgeEngine:
             update={"judge_connection": replace(connection, transport=httpx.MockTransport(transport))}
         )
         try:
-            return await self.engine.run_task(spec, model, rollout_id=rollout_id)
+            return await execute(spec)
         except _EffectFailure as error:
             raise error.error from error.error.__cause__
         finally:

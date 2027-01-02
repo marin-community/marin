@@ -17,6 +17,8 @@ from taskforge.model.review import (
     Budget,
     Cause,
     Decision,
+    Difficulty,
+    DifficultyUse,
     Incomplete,
     Modify,
     Reject,
@@ -29,6 +31,7 @@ from taskforge.model.workpiece import Workpiece
 from taskforge.stages.classify import CAUSE_DECISIONS
 
 NO_CONTROLS = "The task has no controls: add controls that test its grader"
+SOLVER_LIMITS = frozenset({Cause.AGENT_TIMEOUT, Cause.BUDGET_EXHAUSTED, Cause.GENERATION_LIMIT})
 
 
 def passed(grade: GradeResult) -> bool:
@@ -38,6 +41,18 @@ def passed(grade: GradeResult) -> bool:
         return grade.passed
     reward, score_max = grade.reward or 0.0, grade.score_max
     return reward >= score_max or math.isclose(reward, score_max, rel_tol=1e-9, abs_tol=1e-9)
+
+
+def measure_difficulty(solver: tuple[TrialResult, ...], band: BandRules) -> Difficulty | None:
+    """Measure completed solver trials and count solver limits as unsuccessful attempts."""
+    measured = tuple(
+        trial for trial in solver if trial.cause in SOLVER_LIMITS or (trial.cause is None and trial.grade is not None)
+    )
+    if not measured:
+        return None
+    solved = sum(trial.cause is None and trial.grade is not None and passed(trial.grade) for trial in measured)
+    rate = solved / len(measured)
+    return Difficulty(rate, band.place(rate), len(measured))
 
 
 def exhausted_notes(result: ValidationResult) -> tuple[str, ...]:
@@ -54,8 +69,11 @@ def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
     result = workpiece.evidence[-1]
     decision = assess(result, band)
     if isinstance(decision, Incomplete):
+        limits = SOLVER_LIMITS if band.use is DifficultyUse.MEASUREMENT else ()
         retryable = [
-            t.cause or (Cause.NO_GRADE if t.grade is None else None) for t in (*result.solver, *result.controls)
+            t.cause or (Cause.NO_GRADE if t.grade is None else None)
+            for t in (*result.solver, *result.controls)
+            if not (isinstance(t, TrialResult) and t.cause in limits)
         ]
         retries = sum(isinstance(item, Retry) for item in workpiece.decisions)
         cause = next((cause for cause in retryable if CAUSE_DECISIONS.get(cause) is Retry), None)
@@ -63,7 +81,7 @@ def default_review(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
             return Retry(cause, retries + 1)
     # A too-easy task gets one hardening round and is then accepted with `accepted_with: too_easy`.
     # If the hardening moved it out of the too-easy band, the pre-hardening submission is restored.
-    if isinstance(decision, Modify) and BandOutcome.TOO_EASY in band.accepted:
+    if band.use is DifficultyUse.ADMISSION and isinstance(decision, Modify) and BandOutcome.TOO_EASY in band.accepted:
         if workpiece.too_easy_baseline is not None:
             revert = decision.placement is not BandOutcome.TOO_EASY
             reasons = ("accepted_with: too_easy",)
@@ -83,10 +101,11 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     if not result.solver:
         return Incomplete(("Required solver evidence is absent",))
     trials = (*result.solver, *result.controls, *(f for a in result.adversary for f in a.findings))
+    limits = SOLVER_LIMITS if band.use is DifficultyUse.MEASUREMENT else (Cause.GENERATION_LIMIT,)
     causes = Counter(
         t.cause or (Cause.NO_GRADE if t.grade is None else None)
         for t in trials
-        if not (isinstance(t, TrialResult) and t.cause is Cause.GENERATION_LIMIT)
+        if not (isinstance(t, TrialResult) and t.cause in limits)
     )
     unavailable = tuple(
         f"{count} ungraded trial(s): {cause}"
@@ -122,6 +141,18 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         for finding in trial.findings
         if finding.met or CAUSE_DECISIONS.get(finding.cause) is Modify
     )
+    unstarted = tuple(
+        f"{trial.name}: {reason}"
+        for trial in result.adversary
+        if trial.status is AdversaryStatus.UNSTARTED
+        for reason in trial.reasons
+    )
+    if band.use is DifficultyUse.MEASUREMENT:
+        if findings:
+            return Modify(findings)
+        if unstarted:
+            return Incomplete(unstarted)
+        return Accept(None, exhausted_notes(result))
     solved = sum(
         passed(trial.grade)
         for trial in result.solver
@@ -129,12 +160,6 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
     )
     place = band.place(solved / len(result.solver))
     finding = f"{solved} of {len(result.solver)} trials solved: {place}"
-    unstarted = tuple(
-        f"{trial.name}: {reason}"
-        for trial in result.adversary
-        if trial.status is AdversaryStatus.UNSTARTED
-        for reason in trial.reasons
-    )
     if findings:
         # A source task's first author also needs the solve rate its review measured, not only the missing
         # controls; trials that failed as task defects measured nothing, so then there is no rate to report.

@@ -15,7 +15,7 @@ from typing import override
 import pytest
 from lib.taskforge.tests.resources.iris_fakes import SITES, Fault, Injection, LocalController, local_iris_machine
 from lib.taskforge.tests.stage_fakes import CandidateEngine, SolverEngine, solver_model
-from rolloutengine.engine import RolloutEngine
+from rolloutengine.engine import RolloutEngine, WorkspaceHooks
 from rolloutengine.models import GradedRollout, Model, Rollout, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task
 from shellbox.context import ShellboxContext
@@ -230,7 +230,14 @@ async def test_validation_retry_budget_holds_without_restarting_author(proposal:
 
     class UngradedEngine(Engine):
         @override
-        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+        async def run_task(
+            self,
+            spec: TaskRolloutSpec,
+            model: Model,
+            *,
+            rollout_id: str | None = None,
+            workspace: WorkspaceHooks | None = None,
+        ) -> GradedRollout:
             assert rollout_id is not None
             return GradedRollout(Rollout(rollout_id, (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
 
@@ -250,7 +257,14 @@ async def test_unavailable_control_grade_is_regraded_on_validation_retry(proposa
         calls: int = 0
 
         @override
-        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+        async def run_task(
+            self,
+            spec: TaskRolloutSpec,
+            model: Model,
+            *,
+            rollout_id: str | None = None,
+            workspace: WorkspaceHooks | None = None,
+        ) -> GradedRollout:
             self.calls += 1
             if self.calls == 1:
                 return GradedRollout(Rollout(rollout_id or "grade", (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
@@ -276,7 +290,14 @@ class FlakySolver(Engine):
         self.failures = failures
 
     @override
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+    async def run_task(
+        self,
+        spec: TaskRolloutSpec,
+        model: Model,
+        *,
+        rollout_id: str | None = None,
+        workspace: WorkspaceHooks | None = None,
+    ) -> GradedRollout:
         assert rollout_id is not None
         trial, attempt = (int(part) for part in rollout_id.split(":")[-2:])
         if trial == 0 and self.failures.get(attempt, 0):
@@ -501,7 +522,14 @@ async def test_driver_only_resumes_held_on_request_and_reexecutes_ungraded_trial
 ) -> None:
     class Unavailable(SolverEngine):
         @override
-        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+        async def run_task(
+            self,
+            spec: TaskRolloutSpec,
+            model: Model,
+            *,
+            rollout_id: str | None = None,
+            workspace: WorkspaceHooks | None = None,
+        ) -> GradedRollout:
             return GradedRollout(Rollout(rollout_id or "trial", (), "stop"), GradeResult(Outcome.UNAVAILABLE, None))
 
     first = resources(Envs(), script("S"))

@@ -24,11 +24,13 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     Command,
+    ExitReason,
     Machine,
     MachineSpec,
     MachineTerminated,
     Result,
 )
+from shellbox.requirements import machine_spec
 from shellbox.task import MachineFactory
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import GraderMachine, ResourceGroups, ScriptGrader, StdoutReward
@@ -46,6 +48,7 @@ from taskforge.lowering import (
 )
 from taskforge.model.controls import Candidate, RewardBand
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
+from taskforge.resources.machine_pool import MachinePool
 from taskforge.resources.rollouts import RolloutResource, SolverRollout
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.stages.validate import claim_result
@@ -446,12 +449,61 @@ async def test_dead_machine_during_reset_is_recreated(monkeypatch: pytest.Monkey
         await holder.close()
 
 
+async def test_machine_pool_reuses_a_clean_workspace() -> None:
+    factory = CountedFactory()
+    request = machine_spec(requirements(image=None), machine_runtime())
+    pool = MachinePool(factory, 1)
+    try:
+        first = await pool.create(request)
+        assert (await first.run(Command(("touch", "/workspace/leftover")))).exit_code == 0
+        await first.close()
+        second = await pool.create(request)
+        assert len(factory.machines) == 1
+        assert (await second.run(Command(("test", "!", "-e", "/workspace/leftover")))).exit_code == 0
+        await second.close()
+    finally:
+        await pool.close()
+    assert all(machine.closed for machine in factory.machines)
+
+
+async def test_machine_pool_leases_a_fresh_guest_when_its_fingerprint_command_cannot_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_run = CountedMachine.run
+
+    async def incomplete_archive(self: CountedMachine, command: Command) -> Result:
+        if command.argv[3:4] == ("taskforge-workdir-digest",):
+            return Result(0, b"0" * 64 + b"  -\n", b"tar: read failed", False, False, ExitReason.EXITED)
+        return await original_run(self, command)
+
+    monkeypatch.setattr(CountedMachine, "run", incomplete_archive)
+    factory = CountedFactory()
+    monkeypatch.setattr(factory, "backend", Backend.IRIS)
+    request = machine_spec(requirements(image=None), machine_runtime())
+    pool = MachinePool(factory, 1)
+    try:
+        first = await pool.create(request)
+        assert len(factory.machines) == 1
+        assert (await first.run(Command(("touch", "/workspace/leftover")))).exit_code == 0
+        await first.close()
+
+        second = await pool.create(request)
+        assert len(factory.machines) == 2
+        assert factory.machines[0].closed
+        assert (await second.run(Command(("test", "!", "-e", "/workspace/leftover")))).exit_code == 0
+        await second.close()
+    finally:
+        await pool.close()
+
+
 async def test_solver_machines_run_concurrently_before_shared_grading() -> None:
     factory = CountedFactory()
     pool, _ = setup(factory)
     candidate = event()
     task = candidate.spec.task.model_copy(update={"environment_requirements": requirements(image=None)})
-    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime()})
+    spec = lower(task, LoweringSettings(machine_runtime(), rollout_limits()), pool.engine.machines).model_copy(
+        update={"trace": TraceMode.MESSAGES}
+    )
     started = 0
     ready = asyncio.Event()
 

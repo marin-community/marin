@@ -18,7 +18,7 @@ from taskforge.model.content_hash import digest
 from taskforge.model.controls import Control
 from taskforge.model.llm import Message, ToolSchema
 from taskforge.model.proposal import TaskProposal
-from taskforge.model.review import BandOutcome, Decision, ValidationResult
+from taskforge.model.review import BandOutcome, Decision, Difficulty, ValidationResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +106,13 @@ class Workpiece:
     def __post_init__(self) -> None:
         if isinstance(self.origin, Repaired) and self.submission is None:
             raise ValueError(f"Workpiece {self.id} repairs a source task, so it starts with that task as its submission")
+
+    @property
+    def difficulty(self) -> Difficulty | None:
+        if self.submission is None:
+            return None
+        digest = self.submission.digest
+        return next((item.difficulty for item in reversed(self.evidence) if item.task_digest == digest), None)
 
     @property
     def modify_rounds(self) -> int:

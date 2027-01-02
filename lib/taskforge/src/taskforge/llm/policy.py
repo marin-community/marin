@@ -48,6 +48,11 @@ class ReasoningEffort(StrEnum):
     HIGH = "high"
 
 
+class EffortPlacement(StrEnum):
+    CHAT_TEMPLATE = "chat_template"
+    TOP_LEVEL = "top_level"
+
+
 @dataclass(frozen=True)
 class LLMPolicy:
     """Sampling settings for a logical call.

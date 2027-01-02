@@ -4,7 +4,7 @@
 """Hydrate a fresh environment and continue the author's saved conversation."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
 
@@ -16,10 +16,11 @@ from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note
 from taskforge.effects.issues import EnvironmentSetupFailed
-from taskforge.lowering import host_requirements, lowering_settings, requirements
+from taskforge.harness.tools.web import WebFetchTool, WebSearchTool
+from taskforge.lowering import admitted_images, host_requirements, lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS
 from taskforge.model.llm import Message, Role
-from taskforge.model.proposal import render
+from taskforge.model.proposal import ResearchNeed, render
 from taskforge.model.review import VALIDATION_RESULT, Modify
 from taskforge.model.stage import Exit
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Workpiece
@@ -47,20 +48,24 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
+    source_images = frozenset(policy.setting(SOURCE_IMAGES, tuple))
+    task_images = frozenset(policy.setting("sandbox.task_images", tuple))
+    sources = sorted(admitted_images(source_images, task_images))
     environments = tuple(
         environment.model_dump(mode="json", include={"docker_image", "command_semantics"})
         for environment in (
-            EnvironmentRequirements(docker_image=GRADER_BASE_IMAGE, command_semantics=CommandSemantics.LINUX_PROCESS),
+            *(
+                EnvironmentRequirements(docker_image=allowed, command_semantics=CommandSemantics.LINUX_PROCESS)
+                for allowed in sources
+            ),
             EnvironmentRequirements(docker_image=None, command_semantics=CommandSemantics.SHELL_SIMULATOR),
         )
     )
     image = machine.docker_image
     workdir = policy.setting("author.workdir", str)
-    sources = policy.setting(SOURCE_IMAGES, tuple)
-    # Only a source task's run has source images; its author keeps them even on the author.image fallback.
     rule = (
-        policy.prompt("author.source_image_rule").render(images=", ".join(f"`{source}`" for source in sources))
-        if sources
+        policy.prompt("author.source_image_rule").render(images=", ".join(f"`{source}`" for source in sources) or "none")
+        if source_images or task_images
         else policy.prompt("author.image_rule").template
     )
     environment = (
@@ -216,6 +221,14 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
             writes.extend(origin_files)
             await ctx.emit(WriteFiles(tuple(writes)))
             tools = config.tools["author"]
+            offline = (
+                isinstance(workpiece.origin, Generated)
+                and workpiece.origin.proposal.header.research_need is ResearchNeed.NOT_NEEDED
+            )
+            if offline:
+                tools = {
+                    name: tool for name, tool in tools.items() if not isinstance(tool, WebSearchTool | WebFetchTool)
+                }
             session = workpiece.session or Conversation(
                 (
                     Message(Role.SYSTEM, system_prompt(policy, machine)),
@@ -223,6 +236,10 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                 ),
                 tuple(tool.schema for tool in tools.values()),
             )
+            if offline and workpiece.session is not None:
+                session = replace(
+                    session, tool_schemas=tuple(schema for schema in session.tool_schemas if schema.name in tools)
+                )
             if setup_failure is not None:
                 await ctx.emit(Note(f"Author falls back to author.image: {setup_failure}"))
                 notice = policy.prompt("author.environment_failure").render(

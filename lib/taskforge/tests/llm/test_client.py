@@ -131,6 +131,13 @@ def test_request_fields_reach_the_wire(fake_glm: FakeGlm, fast_provider: LLMProv
     assert request["chat_template_kwargs"] == {"reasoning_effort": "high"}
 
 
+def test_tool_free_request_omits_empty_tool_list(fake_glm: FakeGlm, fast_provider: LLMProviderConfig) -> None:
+    fake_glm.stream(content="42")
+    result = complete(FixedEndpoint(endpoint(fake_glm.base_url)), fast_provider, request_fields={"tools": []})
+    assert result.content == "42"
+    assert "tools" not in fake_glm.requests[0]
+
+
 def test_tool_call_deltas_are_joined(fake_glm: FakeGlm, run: Run) -> None:
     fake_glm.stream(tool_calls=(("answer", '{"city": "Paris"}'),))
     completion = run()
@@ -180,6 +187,19 @@ ORPHAN_TOOL_DELTA = json.dumps(
 )
 
 
+INCOMPLETE_TOOL_CALL = json.dumps(
+    {
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"tool_calls": [{"index": 0, "type": "function", "function": {"arguments": "{}"}}]},
+                "finish_reason": None,
+            }
+        ]
+    }
+)
+
+
 @pytest.mark.parametrize(
     "stream",
     [
@@ -187,8 +207,9 @@ ORPHAN_TOOL_DELTA = json.dumps(
         {"content": "partial", "raw_payload": "{not json"},
         {"content": "partial", "raw_payload": '{"error": {"message": "engine died", "code": 500}}'},
         {"content": "partial", "raw_payload": ORPHAN_TOOL_DELTA},
+        {"content": "partial", "raw_payload": INCOMPLETE_TOOL_CALL},
     ],
-    ids=["abort", "malformed", "error-event", "orphan-tool-delta"],
+    ids=["abort", "malformed", "error-event", "orphan-tool-delta", "incomplete-tool-call"],
 )
 def test_aborted_malformed_or_errored_stream_is_retried(fake_glm: FakeGlm, run: Run, stream: dict[str, str]) -> None:
     fake_glm.stream(
