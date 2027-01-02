@@ -7,11 +7,26 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from verifyit.modes.grade_mcq import OPTION_LETTERS, grade_mcq_candidate
+from verifyit.spec import McqSpec
+
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import last_boxed_answer
 
 LATEX_TEXT_WRAP_PATTERN = re.compile(r"\\text\{\s*(.*?)\s*\}", re.S)
 ANSWER_COLON_PATTERN = re.compile(r"(?i)answer\s*:\s*(.+)")
 ANSWER_COLON_MD_PATTERN = re.compile(r"(?i)[*_]{0,2}Answer[*_]{0,2}\s*:[*_\s]{0,2}\s*([A-Z])(?![a-zA-Z0-9])")
+
+
+def _grade_option(gold: str, prediction: str | None, allowed: set[str]) -> float:
+    """Grade an option letter against a possibly noncontiguous source option set."""
+    ordered = sorted(allowed)
+    if not ordered or len(ordered) > len(OPTION_LETTERS):
+        raise ValueError("MCQA task declares no usable options")
+    if gold not in ordered:
+        raise ValueError("MCQA reference is outside declared options")
+    expected = OPTION_LETTERS[ordered.index(gold)]
+    candidate = OPTION_LETTERS[ordered.index(prediction)] if prediction in ordered else ""
+    return grade_mcq_candidate(McqSpec(expected=expected, options=len(ordered)), candidate).reward
 
 
 def _letters(options: list[dict[str, str]] | None) -> set[str]:
@@ -133,9 +148,7 @@ def grade_mcqa(text: str, record: dict[str, Any], *, verifyit_enabled: bool = Fa
             candidate = match.group(1).upper()
             prediction = candidate if candidate in allowed else None
     if verifyit_enabled:
-        from skyrl_gym.envs.verifyit_clients import grade_mcqa_option
-
-        reward = grade_mcqa_option(gold, prediction, allowed)
+        reward = _grade_option(gold, prediction, allowed)
     else:
         reward = float(bool(prediction and gold and prediction == gold))
     return reward, {"expected_answer": gold, "extracted_answer": prediction}

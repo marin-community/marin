@@ -7,7 +7,6 @@ from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any
 
-import reasoning_gym
 import requests
 from rolloutengine.models import LENGTH_STOP_REASON, ModelTurn, Prompt
 from shellbox.machine import ExitReason, Machine
@@ -48,9 +47,9 @@ from skyrl_gym.envs.nemotron_ultra.structured_outputs import grade_structured_ou
 from skyrl_gym.envs.nemotron_ultra.structured_outputs_verifyit import grade_structured_output_verifyit
 from skyrl_gym.envs.nemotron_ultra.tool_call import grade_expected_action
 from skyrl_gym.envs.nemotron_ultra.tool_comparison_verifyit import grade_expected_action_verifyit
+from verifyit.modes.grade_reasoning_gym import score_reasoning_gym_answer
+
 from skyrl_gym.envs.reasoning_gym.scoring import extract_answer
-from skyrl_gym.envs.instruction_verifyit import grade_nemotron_instructions
-from skyrl_gym.envs.verifyit_clients import grade_reasoning_entry
 from skyrl_gym.python_execution import PythonKernel
 from skyrl_gym.lean_execution import compile_lean
 from skyrl_gym.task_records import fold_grades, grade_result, skipped_grade
@@ -312,8 +311,7 @@ class NemotronTaskSession:
         if self.agent == "nvarc_transductive_simple_agent":
             return grade_transductive_arc(action, self.record)
         if self.agent == "instruction_following_simple_agent":
-            scorer = grade_nemotron_instructions if self.verifyit_enabled else grade_instruction_following
-            return scorer(action, self.record)
+            return grade_instruction_following(action, self.record)
         if self.agent in {"abstention_simple_agent", "multichallenge_simple_agent", *JAILBREAK_AGENTS}:
             kind = (
                 "abstention"
@@ -348,11 +346,7 @@ class NemotronTaskSession:
             }
             matches = list(re.finditer(r"<answer>(.*?)</answer>", action, re.DOTALL))
             answer = matches[-1].group(1).strip() if matches else last_boxed_answer(action) or extract_answer(action)
-            reward = (
-                grade_reasoning_entry(task_name, entry, answer)
-                if self.verifyit_enabled
-                else float(reasoning_gym.get_score_answer_fn(task_name)(answer=answer, entry=entry))
-            )
+            reward = score_reasoning_gym_answer(task_name, entry, answer)
             return reward, {"task_name": task_name, "extracted_answer": answer}
         raise NotImplementedError(f"Nemotron verifier {self.agent!r} has no task implementation")
 

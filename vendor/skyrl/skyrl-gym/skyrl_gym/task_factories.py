@@ -16,26 +16,17 @@ from taskcompendium.grading_result import GradeResult
 from skyrl_gym.answer_tasks import (
     grade_aime,
     grade_cat_count,
-    grade_sequence,
     grade_gsm8k,
     grade_ifeval,
     grade_mcq,
-    grade_nupa,
     grade_prompt_only,
     grade_reasoning_gym,
+    grade_sequence,
 )
 from skyrl_gym.closure_task import STRUCTURE_CLOSURE_SESSION, ClosureReplaySession
 from skyrl_gym.nemotron_tasks import NemotronTaskSession
-from skyrl_gym.sql_tasks import SQLTaskSession, SeededSQLTaskSession
 from skyrl_gym.task_records import TaskTransition
-from skyrl_gym.task_sessions import (
-    AnswerTaskSession,
-    CodeTaskSession,
-    MathTaskSession,
-    SearchCodeTaskSession,
-    SearchTaskSession,
-)
-from skyrl_gym.tool_protocol_task import ToolProtocolReplaySession
+from skyrl_gym.task_sessions import AnswerTaskSession, CodeTaskSession, MathTaskSession
 
 
 class TaskEpisode(Protocol):
@@ -107,11 +98,10 @@ def episode_factories(*, executor: Executor | None = None) -> dict[str, EpisodeF
     answer_graders = {
         "aime": grade_aime,
         "cat_count": grade_cat_count,
-        "sequence": grade_sequence,
         "gsm8k": grade_gsm8k,
+        "sequence": grade_sequence,
         "ifeval": grade_ifeval,
         "mcq": grade_mcq,
-        "nupa": grade_nupa,
         "preference": grade_prompt_only,
         "prompt_only": grade_prompt_only,
         "reasoning_gym": grade_reasoning_gym,
@@ -122,13 +112,8 @@ def episode_factories(*, executor: Executor | None = None) -> dict[str, EpisodeF
             for name, grader in answer_graders.items()
         },
         "gsm8k_multi_turn": MathTaskSession,
-        "search": partial(SearchTaskSession, executor=executor),
-        "searchcode": partial(SearchCodeTaskSession, executor=executor),
         "lcb": CodeTaskSession,
         "nemotron_ultra": partial(NemotronTaskSession, executor=executor),
-        "text2sql": partial(SQLTaskSession, executor=executor),
-        "text_to_sql": partial(SeededSQLTaskSession, executor=executor),
-        "tool_protocol_replay": ToolProtocolReplaySession,
         STRUCTURE_CLOSURE_SESSION: ClosureReplaySession,
     }
 
