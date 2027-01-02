@@ -1,0 +1,5 @@
+applet_id = "fd307791-de6e-4d59-b89d-721a2ad64f8a"
+title = "Source queue"
+description = "Atlas ingest sources tracked in issue #12649, with RL and SFT queues and Atlas availability."
+build_command = "uv run --no-project python build.py"
+python_entrypoint = "server.app:create_api"

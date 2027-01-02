@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f6f6f1">
+    <title>Source queue · Marin</title>
+    <link rel="stylesheet" href="./style.css">
+    <script src="./app.js" defer></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="masthead">
+        <div class="brand"><span class="brand-mark" aria-hidden="true">M</span><span>MARIN <span class="brand-light">/ DATA</span></span></div>
+        <a class="repo-link" href="https://github.com/marin-community/marin/issues/12649" target="_blank" rel="noopener noreferrer">Issue #12649 ↗</a>
+      </header>
+
+      <section class="intro" aria-labelledby="page-title">
+        <div class="intro-copy">
+          <h1 id="page-title">Source queue<span class="title-period">.</span></h1>
+          <p class="lede">Every Atlas ingest source that issue #12649 tracks, in two queues: RL sources carry a development priority, SFT sources keep their own order.</p>
+        </div>
+        <div class="atlas-summary" aria-live="polite">
+          <div id="atlas-live" class="atlas-live">Reading Atlas…</div>
+          <div id="atlas-reconciled" class="atlas-reconciled"></div>
+          <button id="reconcile" class="primary-button" type="button">Reconcile with Atlas</button>
+        </div>
+      </section>
+
+      <nav class="tabs" role="tablist" aria-label="Queue tabs">
+        <button id="tab-rl" class="tab" role="tab" aria-selected="true" aria-controls="panel-rl" data-kind="rl">RL queue <span id="count-rl" class="tab-count">—</span></button>
+        <button id="tab-sft" class="tab" role="tab" aria-selected="false" aria-controls="panel-sft" data-kind="sft">SFT queue <span id="count-sft" class="tab-count">—</span></button>
+      </nav>
+
+      <section id="panel-rl" class="panel" role="tabpanel" aria-labelledby="tab-rl">
+        <div class="panel-toolbar">
+          <div class="filters">
+            <label class="filter-label">Find <input id="search-rl" type="search" placeholder="Name, owner, category, notes" autocomplete="off"></label>
+            <label class="filter-label">State <select id="state-rl"></select></label>
+            <label class="filter-label">Priority <select id="priority-rl"></select></label>
+            <label class="filter-label">Category <select id="category-rl"></select></label>
+            <button id="sort-rl" class="queue-action" type="button" title="Rewrite the queue order to follow priority">Order by priority</button>
+          </div>
+          <div id="stats-rl" class="stats"></div>
+        </div>
+        <div class="table-scroll">
+          <table class="queue-table">
+          <colgroup>
+            <col style="width:3%"><col style="width:25%"><col style="width:9.5%"><col style="width:8.5%">
+            <col style="width:12%"><col style="width:12%"><col style="width:9%"><col style="width:7%"><col style="width:14%">
+          </colgroup>
+            <thead>
+              <tr>
+                <th class="drag-column" scope="col"><span aria-hidden="true">⋮⋮</span><span class="visual-hidden">Reorder</span></th>
+                <th scope="col">Source</th>
+                <th scope="col">Priority</th>
+                <th scope="col">State</th>
+                <th scope="col">Category / blocker</th>
+                <th scope="col">Atlas</th>
+                <th scope="col">License</th>
+                <th scope="col">Owner</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="rows-rl"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="panel-sft" class="panel" role="tabpanel" aria-labelledby="tab-sft" hidden>
+        <div class="panel-toolbar">
+          <div class="filters">
+            <label class="filter-label">Find <input id="search-sft" type="search" placeholder="Name, owner, category, notes" autocomplete="off"></label>
+            <label class="filter-label">State <select id="state-sft"></select></label>
+            <label class="filter-label">Category <select id="category-sft"></select></label>
+          </div>
+          <div id="stats-sft" class="stats"></div>
+        </div>
+        <div class="table-scroll">
+          <table class="queue-table">
+          <colgroup>
+            <col style="width:3%"><col style="width:30%"><col style="width:9%"><col style="width:14%">
+            <col style="width:13%"><col style="width:10%"><col style="width:7%"><col style="width:14%">
+          </colgroup>
+            <thead>
+              <tr>
+                <th class="drag-column" scope="col"><span aria-hidden="true">⋮⋮</span><span class="visual-hidden">Reorder</span></th>
+                <th scope="col">Source</th>
+                <th scope="col">State</th>
+                <th scope="col">Category / blocker</th>
+                <th scope="col">Atlas</th>
+                <th scope="col">License</th>
+                <th scope="col">Owner</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="rows-sft"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="add-source" aria-labelledby="add-title">
+        <details>
+          <summary id="add-title">Add a source</summary>
+          <form id="add-form" class="add-form">
+            <label class="filter-label">Source name <input id="add-name" name="name" type="text" required maxlength="300" placeholder="Org/dataset"></label>
+            <label class="filter-label">Kind
+              <select id="add-kind" name="kind" required>
+                <option value="rl">RL</option>
+                <option value="sft">SFT</option>
+              </select>
+            </label>
+            <label class="filter-label">Source link <input id="add-url" name="url" type="url" maxlength="2000" placeholder="https://huggingface.co/datasets/…"></label>
+            <label class="filter-label">Starting priority
+              <select id="add-priority" name="priority">
+                <option value="">unset</option>
+                <option value="P0">P0</option>
+                <option value="P1">P1</option>
+                <option value="P2">P2</option>
+                <option value="P3">P3</option>
+              </select>
+            </label>
+            <label class="filter-label wide">Why that priority <input id="add-reason" name="priority_reason" type="text" maxlength="2000"></label>
+            <label class="filter-label">Category or blocker <input id="add-category" name="category" type="text" maxlength="200"></label>
+            <label class="filter-label">License notes <input id="add-license" name="license_notes" type="text" maxlength="2000"></label>
+            <label class="filter-label">Queue owner <input id="add-owner" name="owner" type="text" maxlength="200"></label>
+            <label class="filter-label wide">Notes <input id="add-notes" name="notes" type="text" maxlength="8000"></label>
+            <button class="primary-button" type="submit">Add to queue</button>
+          </form>
+          <p id="add-feedback" class="feedback" role="status"></p>
+        </details>
+      </section>
+
+      <section class="activity" aria-labelledby="activity-title">
+        <details>
+          <summary id="activity-title">Audit history</summary>
+          <div id="activity-list" class="activity-list"><p class="empty">Loading history…</p></div>
+        </details>
+      </section>
+
+      <footer id="footer">Source: marin-community/marin#12649, reconciled against the Atlas catalog. Edits are recorded with your Marina identity.</footer>
+    </main>
+  </body>
+</html>
