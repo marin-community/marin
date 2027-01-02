@@ -42,7 +42,8 @@ DECLARED_IDS = frozenset(
         "FineEnvs:repo2rlenv-commit-runtime",
     }
 )
-PERMISSIVE_IDS = DECLARED_IDS - {"FineEnvs:repo2rlenv-cli-gym"}
+EXCEPTED_IDS = {"FineEnvs:repo2rlenv-cli-gym"}
+PERMISSIVE_IDS = DECLARED_IDS - EXCEPTED_IDS
 
 
 def _archive(files: Mapping[str, str]) -> bytes:

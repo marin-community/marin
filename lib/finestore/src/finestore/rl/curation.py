@@ -256,6 +256,7 @@ class SourceOrigin(StrEnum):
     KYHE = "kyhe"
     ALEA_INSTITUTE = "alea-institute"
     CRAWLSHARK = "crawlshark"
+    CAIJIANFENG = "caijanfeng"
     CCORE = "ccore"
     PIYUSHGUPTA53 = "piyushgupta53"
     DATTASID = "dattasid"
