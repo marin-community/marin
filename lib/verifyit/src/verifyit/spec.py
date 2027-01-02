@@ -331,7 +331,7 @@ class StdioSpec:
     submission_path: str | None = field(default=None, kw_only=True)
     """Optional absolute path where a caller places a solver's submitted program."""
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
-    """A missing final program earns zero without running the cases."""
+    """TaskCompendium's policy for an empty conversational submission."""
 
     def __post_init__(self) -> None:
         if self.empty_output is not EmptyOutputPolicy.ZERO:
