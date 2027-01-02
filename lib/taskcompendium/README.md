@@ -138,6 +138,8 @@ receives only declared submission paths.
 
 `ConversationInput.events` is the model-visible conversation prefix. A text event retains its role and content. Historical assistant calls and tool results retain their call IDs and order; a runtime preserves this history when presenting the task to the model. `answer_type` does not prescribe a wrapper such as JSON; `answer_format` does.
 
+A `user` text event may also carry `image_inputs`: inline image bytes typed as `image/jpeg`, `image/png` or `image/webp`, which `TextMessage.chat_message()` renders as an `image_url` data-URL block beside the text. Only the `user` role may carry them, and `image_evidence` is separate — it records the provenance of image bytes a source published rather than sending them to the model. Images are a chat-message capability, not a text one: `render_instruction()`, the text-only harness path, raises instead of silently dropping them, so an importer that declares image inputs must target a runtime that presents chat messages.
+
 Conversation events preserve their declared roles. A runtime harness determines how to use them: ordinary chat requests include completed assistant turns, while an explicitly selected `AssistantPrefixHarness` continues the final assistant text. The serving model chooses its tokenizer; historical token IDs are source provenance.
 
 `ConversationInput` is not a lossless Responses API transcript. It excludes provider reasoning items. The NeMo importer omits an unencrypted historical reasoning summary only when a visible assistant message or function call follows it. It rejects encrypted reasoning and reasoning left at the decision point. Exact provider continuation from reasoning state is outside this contract.

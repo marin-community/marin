@@ -50,6 +50,7 @@ from taskcompendium.models import (
     TextSubmission,
     ToolCallArgument,
     VerifyitGrader,
+    conversation_has_image_inputs,
     format_conversation,
     verifyit_spec,
 )
@@ -237,6 +238,8 @@ def submission_instruction(answer_format: BaseAnswerFormat) -> str:
 
 def render_instruction(task: TaskSpec) -> str:
     """Return readable instruction text for the task's answer format."""
+    if conversation_has_image_inputs(task.context.events):
+        raise ValueError("A text-only harness cannot render image inputs")
     require_submission_compatibility(task)
     if isinstance(visible_format(task.answer_format), FinalAction):
         return format_conversation(task.context.events)

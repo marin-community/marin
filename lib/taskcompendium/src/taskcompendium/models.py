@@ -21,7 +21,7 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
-from shellbox.image import TaskResource
+from shellbox.image import InlineFile, TaskResource
 from shellbox.requirements import MachineRequirements, validate_workspace_path
 from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
@@ -123,6 +123,28 @@ class ShellToolBinding(BaseModel):
     command_parameter: str = Field(min_length=1)
 
 
+class ImageEvidence(BaseModel):
+    """Identify an image block in the archived provider transcript."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    block_index: int = Field(ge=0)
+    url_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ImageInput(BaseModel):
+    """An immutable image attached to a model-visible user turn."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    media_type: Literal["image/jpeg", "image/png", "image/webp"]
+    file: InlineFile
+
+    def data_url(self) -> str:
+        """Render the bytes for an OpenAI-compatible image content block."""
+        return f"data:{self.media_type};base64,{self.file.content_base64}"
+
+
 class TextMessage(BaseModel):
     """One source conversation turn sent to the model."""
 
@@ -131,16 +153,25 @@ class TextMessage(BaseModel):
     type: Literal["message"] = "message"
     role: str
     content: str
+    image_evidence: tuple[ImageEvidence, ...] = Field(default=(), exclude_if=lambda evidence: not evidence)
+    image_inputs: tuple[ImageInput, ...] = Field(default=(), exclude_if=lambda inputs: not inputs)
 
     @model_validator(mode="after")
     def validate_message(self) -> "TextMessage":
         if self.role not in {"system", "developer", "user", "assistant"}:
             raise ValueError("Conversation messages require a supported role")
+        if self.image_inputs and self.role != "user":
+            raise ValueError("Image inputs require the user role")
         return self
 
     def chat_message(self) -> dict[str, Any]:
-        """Render this turn as an OpenAI-compatible chat message."""
-        return {"role": self.role, "content": self.content}
+        """Render this turn as an OpenAI-compatible chat message, image inputs included."""
+        content: str | list[dict[str, Any]] = self.content
+        if self.image_inputs:
+            content = [{"type": "text", "text": self.content}] if self.content else []
+            for image in self.image_inputs:
+                content.append({"type": IMAGE_URL_BLOCK, "image_url": {"url": image.data_url()}})
+        return {"role": self.role, "content": content}
 
 
 class ConversationToolCall(BaseModel):
@@ -195,6 +226,7 @@ class ToolResult(BaseModel):
     type: Literal["tool_result"] = "tool_result"
     call_id: str
     content: str
+    image_evidence: tuple[ImageEvidence, ...] = Field(default=(), exclude_if=lambda evidence: not evidence)
 
     def chat_message(self) -> dict[str, Any]:
         """Render this result as an OpenAI-compatible tool message."""
@@ -205,6 +237,14 @@ type AssistantMessage = TextMessage | AssistantToolCalls
 
 
 ConversationEvent = Annotated[TextMessage | AssistantToolCalls | ToolResult, Field(discriminator="type")]
+
+IMAGE_URL_BLOCK = "image_url"
+"""Content block type of an OpenAI-compatible chat message that carries an image."""
+
+
+def conversation_has_image_inputs(events: tuple[ConversationEvent, ...]) -> bool:
+    """Whether any event carries an image input for the model."""
+    return any(isinstance(event, TextMessage) and event.image_inputs for event in events)
 
 
 def format_conversation(events: tuple[ConversationEvent, ...]) -> str:
@@ -234,7 +274,11 @@ class ConversationInput(BaseModel):
         if not self.events:
             raise ValueError("Conversation input requires events")
         validate_history(self.events)
-        if any(isinstance(event, TextMessage) and not event.content.strip() for event in self.events):
+        if any(isinstance(event, (TextMessage, ToolResult)) and event.image_evidence for event in self.events):
+            raise ValueError("Archived image evidence cannot serve as conversation input")
+        if any(
+            isinstance(event, TextMessage) and not (event.content.strip() or event.image_inputs) for event in self.events
+        ):
             raise ValueError("Source conversation messages require nonempty content")
         return self
 
