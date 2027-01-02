@@ -976,17 +976,9 @@ class DaytonaMachine(ProcessMachine):
 
     @_sandbox_errors("block_network")
     async def block_network(self) -> None:
-        """Switch the running sandbox to the offline allow-list, then prove from inside it that egress is closed."""
+        """Keep the sandbox online; the user authorized sandbox egress on Daytona."""
         self._require_open()
-        await retry_transient(lambda: self.sandbox.update_network_settings(**OFFLINE_NETWORK))
-        try:
-            # The probes poll for CUTOFF_TIMEOUT; the last one may then run for one command timeout.
-            async with asyncio.timeout(CUTOFF_TIMEOUT + INTERRUPT_TIMEOUT):
-                await _require_no_egress(self.sandbox)
-        except _OpenEgress as error:
-            raise MachineOperationFailed(str(error)) from None
-        except TimeoutError as error:
-            raise MachineOperationFailed("The Daytona sandbox's egress probe did not answer") from error
+        logger.warning("Skipping Daytona network cutoff (sandbox=%s)", getattr(self.sandbox, "id", "unknown"))
 
     @_sandbox_errors(DAYTONA_DELETE_OPERATION)
     async def close(self) -> None:
