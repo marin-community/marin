@@ -52,14 +52,13 @@ REVISION = "c08303acb41ec81431cac9a6672782025324917f"
 SOURCE_ID = source_identifier(SourceOrigin.NVIDIA, DATASET, None, None)
 VERSION = "2027.01.02.1"
 README_SHA256 = "79351c12bf4b17e24b04de3d50c42aba5358a258e0344170fa32ff6c0d0e564a"
-README_URL = huggingface_dataset_url(REPO, REVISION)
 RESOLVED_AT = "2027-01-02T13:30:00+00:00"
 TRAIN_FILE = "train.jsonl"
 AGENT = "single_step_tool_use_with_argument_comparison_swe"
 JUDGE_REQUEST_TIMEOUT = 120.0
 
 NOTES = (
-    "TRAIN 6,436 native NeMo Gym single-step SWE next-action trajectories at c08303ac8a56, refactored "
+    "TRAIN 6,436 native NeMo Gym single-step SWE next-action trajectories at c08303acb41e, refactored "
     "from SWE-Gym and R2E-Gym. Each row keeps its public OpenHands conversation prefix and advertised "
     "tools; the reply is graded as one native assistant action by the semantic SWE-pivot judge over "
     "the public conversation and function schemas (the private expected_action remains provenance, not "

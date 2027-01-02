@@ -18,7 +18,7 @@ import json
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
@@ -52,7 +52,6 @@ REVISION = "1425326b0e1473960dfc9ea2a44054203e11df00"
 SOURCE_ID = source_identifier(SourceOrigin.NVIDIA, DATASET, None, None)
 VERSION = "2027.01.02.1"
 README_SHA256 = "b1bd85717dac6418713a1923240a9e26f5d44b705e9bb9ddd46784f2b448ec2b"
-README_URL = huggingface_dataset_url(REPO, REVISION)
 RESOLVED_AT = "2027-01-02T13:30:00+00:00"
 TRAIN_FILE = "data/train.jsonl"
 AGENT = "turing_vif_simple_agent"
@@ -62,6 +61,7 @@ JUDGE_MAX_COMPLETION_TOKENS = 8192
 JUDGE_INCOMPLETE_RETRY_TOKENS = 16384
 DEFINITIONS = Path(__file__).with_name("sysbench_verifif")
 RELATION_ALIASES = {"equal to": "equal", "equals": "equal", "equal_to": "equal", "less_than": "less than"}
+INSTRUCTION_METADATA_KEYS = frozenset({"instruction_id", "uid", "source", "is_misalignment_check"})
 
 LLM_INSTRUCTIONS = frozenset(
     {
@@ -135,27 +135,34 @@ def license_receipt() -> LicenseReceipt:
     )
 
 
+class _VerififDefinitions(NamedTuple):
+    instruction: dict[str, Any]
+    subinstruction: dict[str, Any]
+    evaluation_modes: dict[str, Any]
+
+
 @lru_cache(maxsize=1)
-def _definitions() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    instruction = json.loads((DEFINITIONS / "instruction_definition.json").read_text())
-    subinstruction = json.loads((DEFINITIONS / "subinstruction_definition.json").read_text())
-    modes = json.loads((DEFINITIONS / "evaluation_modes.json").read_text())
-    return instruction, subinstruction, modes
+def _definitions() -> _VerififDefinitions:
+    return _VerififDefinitions(
+        instruction=json.loads((DEFINITIONS / "instruction_definition.json").read_text()),
+        subinstruction=json.loads((DEFINITIONS / "subinstruction_definition.json").read_text()),
+        evaluation_modes=json.loads((DEFINITIONS / "evaluation_modes.json").read_text()),
+    )
 
 
 def _llm_instruction_criterion(instruction: Mapping[str, Any]) -> str:
-    inst_def, sub_def, eval_modes = _definitions()
+    definitions = _definitions()
     label = str(instruction.get("instruction_id"))
-    info = inst_def.get(label, {})
+    info = definitions.instruction.get(label, {})
     instruction_name = info.get("instruction_name", label)
     definition = info.get("definition", "")
     instruction_type = info.get("instruction_type", "non-relational")
-    mode_definition = eval_modes.get(instruction_type, {}).get("definition", "")
+    mode_definition = definitions.evaluation_modes.get(instruction_type, {}).get("definition", "")
     arguments = []
     for key, value in instruction.items():
-        if key in {"instruction_id", "uid", "source", "is_misalignment_check"}:
+        if key in INSTRUCTION_METADATA_KEYS:
             continue
-        sub_definition = sub_def.get(f"{label}:{value}")
+        sub_definition = definitions.subinstruction.get(f"{label}:{value}")
         if sub_definition is not None:
             detail = sub_definition.get("definition", "")
         elif key.startswith("num_") or key in {"relation"}:
@@ -173,18 +180,14 @@ def _llm_instruction_criterion(instruction: Mapping[str, Any]) -> str:
 
 
 def _clean_params(instruction: Mapping[str, Any]) -> dict[str, Any]:
-    params = {
-        key: value
-        for key, value in instruction.items()
-        if key not in {"instruction_id", "uid", "source", "is_misalignment_check"}
-    }
+    params = {key: value for key, value in instruction.items() if key not in INSTRUCTION_METADATA_KEYS}
     if isinstance(params.get("relation"), str):
         params["relation"] = RELATION_ALIASES.get(params["relation"], params["relation"])
     return params
 
 
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
-    """Convert one SysBench row into a constraints-gated checklist judge task."""
+    """Convert one SysBench row into an all-requirements checklist judge task."""
     native_id = str(row.data.get("id") or "")
     if native_id in DROPPED_IDS:
         return unsupported("duplicate_task", f"Task {native_id} is a recorded exact duplicate")

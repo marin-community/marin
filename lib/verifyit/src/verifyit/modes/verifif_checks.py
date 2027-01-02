@@ -12,24 +12,29 @@ from __future__ import annotations
 import re
 import string
 from collections import Counter
+from dataclasses import dataclass
 
-from verifyit.modes.ifeval import CONSTRAINTS, Check
+from verifyit.modes.ifeval import CONSTRAINTS, Check, compare
+
+RELATION_ALIASES = {"equal to": "equal", "equal_to": "equal", "less_than": "less than"}
+LIST_MARKER_RE = re.compile(r"^\s*(?:[\-\*\+]\s+|\d+\.\s+|#+\s+)", re.MULTILINE)
+PUNCTUATION_RE = re.compile(r"[.!?]+")
+
+
+@dataclass
+class _ListStats:
+    level: int
+    indent: int
+    items: int
 
 
 def _relation(count: int | float, relation: str, expected: int | float) -> tuple[bool, str]:
     if not isinstance(count, (int, float)):
         return False, f"Invalid count type: {type(count).__name__}"
-    if relation == "at least":
-        ok = count >= expected
-    elif relation in ("equal to", "equal", "exactly"):
-        ok = count == expected
-    elif relation in ("less than", "less_than"):
-        ok = count < expected
-    elif relation == "at most":
-        ok = count <= expected
-    else:
+    result = compare(count, RELATION_ALIASES.get(relation, relation), expected)
+    if result is None:
         return False, f"Invalid relation: '{relation}'"
-    return ok, "No error" if ok else f"Expected {relation} {expected}, found {count}"
+    return result
 
 
 def _is_strict_alternating(word: str) -> bool:
@@ -49,24 +54,6 @@ def _count_numbered_items(text: str) -> int:
     return len(re.findall(r"^\s*\d+\.", text, re.MULTILINE))
 
 
-def _count_placeholders(text: str) -> int:
-    return len(re.findall(r"\[.*?\]", text))
-
-
-def _count_all_caps_words(text: str) -> int:
-    return sum(1 for word in text.split() if word.isupper())
-
-
-def _keyword_frequency(text: str, keyword: str) -> int:
-    keyword = keyword.strip().casefold()
-    tokens = [re.escape(part) for part in keyword.split()]
-    if not tokens:
-        return 0
-    separator = r"\s+"
-    pattern = rf"(?<![\w]){separator.join(tokens)}(?![\w])"
-    return len(re.findall(pattern, text.casefold(), flags=re.UNICODE))
-
-
 def _clean_words(text: str) -> list[str]:
     return re.findall(r"[^\W_]+(?:['-][^\W_]+)*", re.sub(r"^\s*\d+\.\s", "", text, flags=re.MULTILINE))
 
@@ -77,10 +64,10 @@ def _clean_sentences(text: str) -> list[str]:
     rule = re.sub(r"^\s*([*_-])\s*\1\s*\1+\s*$", "", table, flags=re.MULTILINE)
     result = []
     for line in rule.split("\n"):
-        line = re.sub(r"^\s*(?:[\-\*\+]\s+|\d+\.\s+|#+\s+)", "", line.lstrip())
+        line = LIST_MARKER_RE.sub("", line.lstrip())
         if not line:
             continue
-        result.extend(part.strip() for part in re.split(r"[.!?]+", line) if part.strip())
+        result.extend(part.strip() for part in PUNCTUATION_RE.split(line) if part.strip())
     return result
 
 
@@ -92,21 +79,20 @@ def _clean_paragraphs(text: str) -> list[str]:
     return [part.strip() for part in re.split(r"\n\s*\n", cleaned.strip()) if part.strip()]
 
 
-def _analyze_lists(text: str, pattern: str) -> list[dict[str, int]]:
-    found = []
-    stack: list[dict[str, int]] = []
+def _analyze_lists(text: str, pattern: str) -> list[_ListStats]:
+    found: list[_ListStats] = []
+    stack: list[_ListStats] = []
     for match in re.finditer(pattern, text, re.MULTILINE):
-        indentation = match.group(1)
-        indent = len(indentation.strip("\n"))
-        while stack and indent < stack[-1]["indent"]:
+        indent = len(match.group(1).strip("\n"))
+        while stack and indent < stack[-1].indent:
             found.append(stack.pop())
-        if not stack or indent == stack[-1]["indent"]:
+        if not stack or indent == stack[-1].indent:
             if not stack:
-                stack.append({"level": 1, "indent": indent, "items": 1})
+                stack.append(_ListStats(level=1, indent=indent, items=1))
             else:
-                stack[-1]["items"] += 1
-        elif indent > stack[-1]["indent"]:
-            stack.append({"level": stack[-1]["level"] + 1, "indent": indent, "items": 1})
+                stack[-1].items += 1
+        elif indent > stack[-1].indent:
+            stack.append(_ListStats(level=stack[-1].level + 1, indent=indent, items=1))
     found.extend(stack)
     return found
 
@@ -152,7 +138,17 @@ def _check_alternating(text: str, params: dict) -> tuple[bool, str]:
     return (valid, "No error" if valid else "Response is not strictly alternating.")
 
 
+TARGET_VALIDATORS = {
+    "all_caps_target": (str.isupper, "should be ALL CAPS."),
+    "lowercase_target": (str.islower, "should be all lowercase."),
+    "alternating_target": (_is_strict_alternating, "is not in alternating caps."),
+    "first_letter_cap_target": (str.istitle, "is not first-letter capitalized."),
+}
+
+
 def _target_check(name: str):
+    validator, message = TARGET_VALIDATORS[name]
+
     def check(text: str, params: dict) -> tuple[bool, str]:
         target = str(params["target_string"]).strip().lower()
         matches = re.findall(rf"\b{re.escape(target)}\b", text, re.IGNORECASE)
@@ -160,14 +156,8 @@ def _target_check(name: str):
             return False, f"Target '{target}' not found in response."
         for match in matches:
             raw = match.strip('"').strip("'")
-            if name == "all_caps_target" and not raw.isupper():
-                return False, f"'{raw}' should be ALL CAPS."
-            if name == "lowercase_target" and not raw.islower():
-                return False, f"'{raw}' should be all lowercase."
-            if name == "alternating_target" and not _is_strict_alternating(raw):
-                return False, f"'{raw}' is not in alternating caps."
-            if name == "first_letter_cap_target" and not raw.istitle():
-                return False, f"'{raw}' is not first-letter capitalized."
+            if not validator(raw):
+                return False, f"'{raw}' {message}"
         return True, "No error"
 
     return check
@@ -222,7 +212,7 @@ def _check_heading_depth(text: str, params: dict) -> tuple[bool, str]:
 def _check_max_paragraph_length(text: str, params: dict) -> tuple[bool, str]:
     max_chars = params["max_chars"]
     for paragraph in _clean_paragraphs(text):
-        paragraph = re.sub(r"^\s*(?:[\-\*\+]\s+|\d+\.\s+|#+\s+)", "", paragraph.lstrip())
+        paragraph = LIST_MARKER_RE.sub("", paragraph.lstrip(), count=1)
         if len(paragraph.strip()) > max_chars:
             return False, f"Found paragraph with {len(paragraph.strip())} characters (max: {max_chars})"
     return True, "No error."
@@ -231,7 +221,7 @@ def _check_max_paragraph_length(text: str, params: dict) -> tuple[bool, str]:
 def _check_nested_list(text: str, params: dict) -> tuple[bool, str]:
     lists = _analyze_lists(text, r"^(\s*)([*+-])[ \t]+(.*)") + _analyze_lists(text, r"^(\s*)(\d+\.)[ \t]+(.*)")
     for item in lists:
-        if item["level"] == params["min_depth"] and item["items"] >= params["num_subitems"]:
+        if item.level == params["min_depth"] and item.items >= params["num_subitems"]:
             return True, "No error."
     return False, f"List at level {params['min_depth']} with at least {params['num_subitems']} items not found."
 
@@ -257,7 +247,7 @@ def _check_sentence_count(text: str, params: dict) -> tuple[bool, str]:
 
 
 def _check_sentence_endings(text: str, params: dict) -> tuple[bool, str]:
-    marks = set(re.findall(r"[.!?]+", re.sub(r"^\s*(?:[\-\*\+]\s+|\d+\.\s+|#+\s+)", "", text, flags=re.MULTILINE)))
+    marks = set(PUNCTUATION_RE.findall(LIST_MARKER_RE.sub("", text)))
     if len(marks) < params["min_variants"]:
         return False, f"Found {len(marks)} types of punctuations, expected at least {params['min_variants']}"
     return True, "No error."
@@ -326,7 +316,7 @@ def _check_word_repetition(text: str, params: dict) -> tuple[bool, str]:
 
 def _check_end_rule(text: str, params: dict) -> tuple[bool, str]:
     allowed = set(params["allowed"])
-    marks = set(re.findall(r"[.!?]+", re.sub(r"^\s*(?:[\-\*\+]\s+|\d+\.\s+|#+\s+)", "", text, flags=re.MULTILINE)))
+    marks = set(PUNCTUATION_RE.findall(LIST_MARKER_RE.sub("", text)))
     for mark in marks:
         if mark not in allowed:
             return False, f"'{mark}' not in the list of allowed punctuations."
