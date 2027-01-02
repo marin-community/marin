@@ -5,12 +5,12 @@
 
 The pinned public release is a parquet metadata table plus one compressed archive of native
 task bundles (``task.json``, ``reward.py`` and one setup file). This converter lowers the
-Phase A office families (LibreOffice Calc/Writer/Impress and PDF) onto the shared
+office application families (LibreOffice Calc/Writer/Impress and PDF) onto the shared
 ``cua-desktop-office`` image: the image starts the canonical ``:0`` Xvfb/openbox/dbus session,
 each task stages its native setup under ``/setup_files``, and the native Python reward runs on
 the agent machine through a small wrapper that normalizes ``verify_task`` and standalone
 ``REWARD:`` entrypoints. Other app families (VS Code, GIMP, VLC, multi-apps, mock web) are
-deferred to the Phase B full image.
+outside this converter's office scope.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ import shlex
 import sys
 import tarfile
 from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -52,6 +54,7 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.images.cua_desktop.recipes import CUA_ENV
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -67,7 +70,7 @@ VERSION = "2027.01.02.1"
 IMPORTER_REVISION = "2027.01.02.1"
 RESOLVED_AT = "2027-01-02T15:20:00+00:00"
 
-# Pinned after the in-region private HF build; see STATUS.md for the build job and digest.
+# Digest of the private cua-desktop-office image built from the shared office recipe.
 CUA_DESKTOP_OFFICE_IMAGE = (
     "cr.hf.co/open-athena/cua-desktop-office@sha256:91db0058ffa5f288cf49eb843699b8be6d7d462cf24b30903ac14a4e59625eb3"
 )
@@ -151,7 +154,6 @@ PATH_RE = re.compile(
     r"""\.(?:xlsx|xls|ods|csv|docx|doc|odt|pptx|ppt|odp|pdf))["']""",
     re.IGNORECASE,
 )
-REWARD_RE = re.compile(r"REWARD:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
 SETUP_ROOT = "setup_files"
 DESKTOP_INTERFACE = "desktop-v1"
 
@@ -201,18 +203,7 @@ DESKTOP_TOOLS = (
     ),
 )
 
-ENVIRONMENT_VARIABLES = {
-    "HOME": "/home/user",
-    "DISPLAY": ":0",
-    "XAUTHORITY": "/home/user/.Xauthority",
-    "LANG": "C.UTF-8",
-    "TZ": "UTC",
-    "LIBGL_ALWAYS_SOFTWARE": "1",
-    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/cua-dbus.sock",
-    "PIP_NO_INDEX": "1",
-    "PIP_FIND_LINKS": "/opt/cua-wheelhouse",
-    "SAL_USE_VCLPLUGIN": "gen",
-}
+ENVIRONMENT_VARIABLES = dict(CUA_ENV)
 
 CUA_GRADE_SCRIPT = r"""
 import ast
@@ -236,7 +227,7 @@ REWARD_RE = re.compile(r"REWARD:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
 def _load_json(path, default):
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
-    except Exception:
+    except FileNotFoundError:
         return default
 
 
@@ -430,11 +421,10 @@ SETTINGS = __SETTINGS__
 
 
 def main():
-    before = {}
     try:
         before = json.loads(Path("/tmp/cua-before.json").read_text(encoding="utf-8"))
-    except Exception:
-        pass
+    except FileNotFoundError:
+        before = {}
     suffixes = {suffix.lower() for suffix in SETTINGS["all_suffixes"]}
     candidates = []
     seen = set()
@@ -484,8 +474,6 @@ def main():
 
 main()
 """
-
-_ARCHIVE_CACHE: dict[str, dict[str, bytes]] | None = None
 
 
 def _ast_string(node: ast.AST) -> str | None:
@@ -578,7 +566,15 @@ def _static_document_paths(text: str) -> list[str]:
     return sorted(paths)
 
 
-def _reward_metadata(reward_text: str) -> dict[str, Any] | ImportRejection:
+@dataclass(frozen=True)
+class RewardMetadata:
+    mode: str
+    arg_name: str | None
+    arg_kind: str | None
+    arg_optional: bool
+
+
+def _reward_metadata(reward_text: str) -> RewardMetadata | ImportRejection:
     try:
         tree = ast.parse(reward_text)
     except SyntaxError as error:
@@ -599,7 +595,7 @@ def _reward_metadata(reward_text: str) -> dict[str, Any] | ImportRejection:
         None,
     )
     if verify is None:
-        return {"mode": "main", "arg_name": None, "arg_kind": None, "arg_optional": False}
+        return RewardMetadata(mode="main", arg_name=None, arg_kind=None, arg_optional=False)
     args = (*verify.args.posonlyargs, *verify.args.args)
     default_count = len(verify.args.defaults)
     required_args = args[: len(args) - default_count]
@@ -619,12 +615,12 @@ def _reward_metadata(reward_text: str) -> dict[str, Any] | ImportRejection:
     if len(required) == 0:
         optional_name = optional_args[0].arg if len(optional_args) == 1 else None
         optional_kind = kind_for(optional_name) if optional_name else None
-        return {
-            "mode": "verify_task",
-            "arg_name": optional_name if optional_kind else None,
-            "arg_kind": optional_kind,
-            "arg_optional": bool(optional_kind),
-        }
+        return RewardMetadata(
+            mode="verify_task",
+            arg_name=optional_name if optional_kind else None,
+            arg_kind=optional_kind,
+            arg_optional=bool(optional_kind),
+        )
     if len(required) == 1:
         arg_kind = kind_for(required[0])
         if arg_kind is None:
@@ -633,7 +629,7 @@ def _reward_metadata(reward_text: str) -> dict[str, Any] | ImportRejection:
                 reason="unsupported_reward_signature",
                 detail=f"verify_task requires unsupported argument {required[0]!r}",
             )
-        return {"mode": "verify_task", "arg_name": required[0], "arg_kind": arg_kind, "arg_optional": False}
+        return RewardMetadata(mode="verify_task", arg_name=required[0], arg_kind=arg_kind, arg_optional=False)
     return _reject(
         kind=ImportFailureKind.UNSUPPORTED,
         reason="unsupported_reward_signature",
@@ -651,7 +647,6 @@ def _shell_command(command: Any) -> tuple[str | None, str | None]:
 
 def _setup_script(
     *,
-    task_id: str,
     app_type: str,
     config: list[dict[str, Any]],
     staged_guest: str,
@@ -661,16 +656,7 @@ def _setup_script(
     lines = [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
-        f"export HOME={shlex.quote('/home/user')}",
-        "export DISPLAY=:0",
-        "export XAUTHORITY=/home/user/.Xauthority",
-        "export LANG=C.UTF-8",
-        "export TZ=UTC",
-        "export LIBGL_ALWAYS_SOFTWARE=1",
-        "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/cua-dbus.sock",
-        "export PIP_NO_INDEX=1",
-        "export PIP_FIND_LINKS=/opt/cua-wheelhouse",
-        "export SAL_USE_VCLPLUGIN=gen",
+        *[f"export {key}={shlex.quote(str(value))}" for key, value in sorted(ENVIRONMENT_VARIABLES.items())],
         "mkdir -p /home/user /tmp",
         "python3 - <<'CUA_SETUP_SNAPSHOT'",
         SETUP_SNAPSHOT_SCRIPT.strip(),
@@ -712,12 +698,8 @@ def _setup_script(
                 return _reject(ImportFailureKind.UNSUPPORTED, "unsupported_setup_step", "open without path")
             lines.append(f"cua-launch --name open --wait 1 open {shlex.quote(path)}")
         elif step_type == "launch":
-            command = parameters.get("command")
-            if isinstance(command, list) and all(isinstance(part, str) for part in command) and command:
-                joined = shlex.join(command)
-            elif isinstance(command, str):
-                joined = f"bash -lc {shlex.quote(command)}"
-            else:
+            joined, error = _shell_command(parameters.get("command"))
+            if error is not None:
                 return _reject(ImportFailureKind.UNSUPPORTED, "unsupported_setup_step", "malformed launch")
             lines.append(f"cua-launch --name launch --wait 1 launch {joined}")
         elif step_type == "sleep":
@@ -740,7 +722,7 @@ def _setup_script(
     lines.extend(
         [
             "python3 - <<'CUA_SETUP_CAPTURE'",
-            SETUP_CAPTURE_SCRIPT.replace("__SETTINGS__", json.dumps(settings, sort_keys=True)).strip(),
+            SETUP_CAPTURE_SCRIPT.replace("__SETTINGS__", repr(settings)).strip(),
             "CUA_SETUP_CAPTURE",
         ]
     )
@@ -755,8 +737,8 @@ def convert_row_with_files(row: RawRow, archive_files: Mapping[str, Mapping[str,
     if app_type not in OFFICE_APP_TYPES:
         return _reject(
             ImportFailureKind.UNSUPPORTED,
-            "app_family_outside_phase",
-            f"app_type {app_type!r} is outside Phase A (office: {', '.join(OFFICE_APP_TYPES)})",
+            "app_family_outside_office_scope",
+            f"app_type {app_type!r} is outside the office families ({', '.join(OFFICE_APP_TYPES)})",
         )
     if data.get("archive_path") != ARCHIVE_PATH or data.get("archive_member") != row_id:
         return _reject(
@@ -897,10 +879,7 @@ def convert_row_with_files(row: RawRow, archive_files: Mapping[str, Mapping[str,
     if isinstance(reward_meta, ImportRejection):
         return reward_meta
 
-    static_hints = _static_document_paths(setup_text)
-    if len(static_hints) > 1:
-        # Keep only concrete document paths; a unique one is much stronger than several mentions.
-        static_hints = static_hints if len(static_hints) <= 5 else static_hints[:5]
+    static_hints = _static_document_paths(setup_text)[:5]
     open_path = open_paths[0] if len(open_paths) == 1 else None
     if open_path is not None:
         open_path_obj = PurePosixPath(open_path)
@@ -911,7 +890,6 @@ def convert_row_with_files(row: RawRow, archive_files: Mapping[str, Mapping[str,
     staged_file_relative = f"{staged_dir}/{Path(setup_member).name}"
     setup_command = f"bash /{staged_dir}/setup.sh"
     setup_script = _setup_script(
-        task_id=row_id,
         app_type=app_type,
         config=config,
         staged_guest=f"/{staged_file_relative}",
@@ -957,10 +935,10 @@ def convert_row_with_files(row: RawRow, archive_files: Mapping[str, Mapping[str,
                 "meta.json",
                 json.dumps(
                     {
-                        "mode": reward_meta["mode"],
-                        "arg_name": reward_meta["arg_name"],
-                        "arg_kind": reward_meta["arg_kind"],
-                        "arg_optional": reward_meta["arg_optional"],
+                        "mode": reward_meta.mode,
+                        "arg_name": reward_meta.arg_name,
+                        "arg_kind": reward_meta.arg_kind,
+                        "arg_optional": reward_meta.arg_optional,
                         "app_type": app_type,
                         "preferred_suffixes": list(APP_SUFFIXES[app_type]),
                         "task_id": row_id,
@@ -985,6 +963,7 @@ def convert_row_with_files(row: RawRow, archive_files: Mapping[str, Mapping[str,
     )
 
 
+@cache
 def _download_archive() -> dict[str, dict[str, bytes]]:
     local = Path(hf_hub_download(REPO, ARCHIVE_PATH, repo_type="dataset", revision=REVISION, token=False))
     digest = hashlib.sha256(local.read_bytes()).hexdigest()
@@ -1019,17 +998,9 @@ def _read_primary_rows(file: StoragePath, _context: ConversionContext):
         yield from pq.read_table(stream).to_pylist()
 
 
-def _archive_files() -> dict[str, dict[str, bytes]]:
-    global _ARCHIVE_CACHE
-    if _ARCHIVE_CACHE is None:
-        _ARCHIVE_CACHE = _download_archive()
-    return _ARCHIVE_CACHE
-
-
 def convert_cua_gym_row(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Convert one upstream CUA-Gym row using its pinned archive bundle."""
-    files = _archive_files()
-    return convert_row_with_files(row, files)
+    return convert_row_with_files(row, _download_archive())
 
 
 def license_receipt() -> LicenseReceipt:
@@ -1058,12 +1029,13 @@ def license_receipt() -> LicenseReceipt:
 
 
 NOTES = (
-    "Phase A office families (LibreOffice Calc/Writer/Impress and PDF) of xlangai/CUA-Gym at the "
+    "Office families (LibreOffice Calc/Writer/Impress and PDF) of xlangai/CUA-Gym at the "
     f"pinned upstream revision {REVISION}: 10,910 upstream train rows; 6,750 office-app rows are "
     "lowered onto the shared digest-pinned cua-desktop-office image (:0 Xvfb/dbus/openbox session, "
     "offline wheelhouse), with each task's native setup staged under /setup_files/<task_id>/ and its "
     "native Python reward wrapped on the agent machine. Other app families (VS Code, GIMP, VLC, "
-    "multi-apps, mock web) are deferred to the Phase B full image. Upstream card declares cc-by-4.0."
+    "multi-apps, mock web) use other environments and are rejected by this converter. Upstream card "
+    "declares cc-by-4.0."
 )
 
 
