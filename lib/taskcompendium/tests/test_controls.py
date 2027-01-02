@@ -49,7 +49,6 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import (
     answer_reply,
-    control_machine_spec,
     controls_identity,
     reference_reply,
     run_controls,
@@ -71,6 +70,7 @@ AGENT_IMAGE = "agent@sha256:" + "a" * 64
 CONTROL_DISK_MB = 2048
 AGENT_DISK_MB = 4096
 SERVICE_CONF = "/etc/service.conf"
+GOLDEN_SUBMISSION = "bash /solution/solve.sh"
 
 
 @dataclass(eq=False)
@@ -80,6 +80,7 @@ class ImageMachine(ShellboxMachine):
     machine: Machine
     image: str
     storage_mb: int | None
+    network: NetworkPolicy
     uploads: list[str] = field(default_factory=list)
 
     async def run(self, command: Command) -> Result:
@@ -102,14 +103,19 @@ class ImageMachine(ShellboxMachine):
 
 @dataclass
 class RecordingImages(DockerMachineFactory):
-    """Fresh ShellSim machines, each recording the image it stands in for."""
+    """Fresh ShellSim machines, each recording the image and network policy it stands in for."""
 
     backend = Backend.DOCKER
     created: list[ImageMachine] = field(default_factory=list)
 
     async def create(self, spec: MachineSpec) -> ImageMachine:
         assert isinstance(spec.source, DockerImage | RegistryImage)
-        machine = ImageMachine(await ShellSimImages().create(spec), spec.source.reference, spec.storage_mb)
+        machine = ImageMachine(
+            await ShellSimImages().create(spec),
+            spec.source.reference,
+            spec.storage_mb,
+            spec.network,
+        )
         self.created.append(machine)
         return machine
 
@@ -185,7 +191,7 @@ def test_graders_without_offline_grading_have_unsupported_controls():
         (answer_task(), lambda _: OracleCommand("cp /data/expected.txt answer.out", answer_file="answer.out")),
         (answer_task(), lambda _: OracleCommand("printf 7 > /tmp/answer.out", answer_file="/tmp/answer.out")),
         (file_task(), lambda _: WorkspaceFiles({"/app/solution.txt": b"7"})),
-        (file_task(), lambda _: OracleCommand("bash /solution/solve.sh")),
+        (file_task(), lambda _: OracleCommand(GOLDEN_SUBMISSION)),
     ],
     ids=["reply", "oracle_relative_answer_file", "oracle_absolute_answer_file", "workspace_files", "oracle_files"],
 )
@@ -242,7 +248,7 @@ def test_grader_that_rewards_an_empty_submission_marks_the_task_defective():
     "golden,check",
     [
         (lambda _: WorkspaceFiles({"/app/solution.txt": b"7"}), "golden"),
-        (lambda _: OracleCommand("bash /solution/solve.sh"), "golden"),
+        (lambda _: OracleCommand(GOLDEN_SUBMISSION), "golden"),
         (lambda _: None, "empty"),
     ],
     ids=["workspace_files", "oracle", "no_golden"],
@@ -277,7 +283,7 @@ def test_oracle_uses_the_agent_environment_or_falls_back_to_the_grader(agent_ima
         )
         task = TaskSpec.model_validate(task.model_copy(update={"environment_requirements": requirements}).model_dump())
     images = RecordingImages()
-    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"), storage_mb=CONTROL_DISK_MB)
+    controls = Controls(golden=lambda _: OracleCommand(GOLDEN_SUBMISSION), storage_mb=CONTROL_DISK_MB)
     assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
     oracles = [machine for machine in images.created if "/solution/solve.sh" in machine.uploads]
     graders = [machine for machine in images.created if machine not in oracles]
@@ -339,7 +345,7 @@ def test_lock_backed_oracle_rejects_image_only_provider_before_acquisition():
         }
     )
     images = RecordingImages()
-    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
+    controls = Controls(golden=lambda _: OracleCommand(GOLDEN_SUBMISSION))
     with pytest.raises(UnsupportedMachineSpec):
         run_controls(task, controls=controls, machines=ShellboxContext((ShellSimMachineFactory(), images)))
     assert images.created == []
@@ -349,6 +355,7 @@ def _collecting_workspace_task(
     *,
     script: bytes = b'test "$(cat /collected/state.txt)" = solved\n',
     setup_commands: tuple[str, ...] = ("cp /data/initial.txt /workspace/state.txt",),
+    grader_network: NetworkPolicy = NetworkPolicy.DENY,
 ) -> TaskSpec:
     """A workspace task whose separate grader collects a state file generated on the agent machine."""
     agent_env = EnvironmentRequirements(
@@ -361,6 +368,7 @@ def _collecting_workspace_task(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=GRADER_IMAGE,
         working_directory="/app",
+        network=grader_network,
     )
     task = in_process_task("numeric").model_copy(
         update={
@@ -495,7 +503,7 @@ def test_empty_control_stages_empty_answer_file_for_agent_machine_text_grader():
 def test_oracle_control_keeps_task_machine_alive_for_grading(build_task, expected_images):
     images = RecordingImages()
     task = build_task()
-    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
+    controls = Controls(golden=lambda _: OracleCommand(GOLDEN_SUBMISSION))
     assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
     assert [machine.image for machine in images.created] == expected_images
     assert "/solution/solve.sh" in images.created[0].uploads
@@ -537,11 +545,14 @@ def test_task_machine_empty_control_reports_setup_failure_and_unavailable_machin
     }
 
 
-def test_controls_run_a_task_that_needs_network_only_for_setup_and_refuse_one_that_stays_online():
-    image = {"docker_image": "fixture@sha256:" + "a" * 64, "command_semantics": CommandSemantics.LINUX_PROCESS}
-    online = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW)
-    with pytest.raises(UnsupportedMachineSpec, match="network access denied"):
-        control_machine_spec(online, Controls())
-    setup_only = EnvironmentRequirements(**image, network=NetworkPolicy.ALLOW, offline_after_setup=True)
-    spec = control_machine_spec(setup_only, Controls())
-    assert spec.offline_after_setup and spec.network is NetworkPolicy.ALLOW
+def test_a_control_runs_its_grader_on_a_machine_that_has_the_declared_network():
+    """The machine a control's grader runs on carries the network policy its environment declares."""
+    online = RecordingImages()
+    task = _collecting_workspace_task(grader_network=NetworkPolicy.ALLOW)
+    controls = Controls(golden=lambda _: OracleCommand(GOLDEN_SUBMISSION))
+
+    assert checks(task, controls, ShellboxContext((online,))) == {"golden": PASS}
+
+    by_image = {machine.image: machine.network for machine in online.created}
+    assert by_image[GRADER_IMAGE] is NetworkPolicy.ALLOW
+    assert by_image[AGENT_IMAGE] is NetworkPolicy.DENY
