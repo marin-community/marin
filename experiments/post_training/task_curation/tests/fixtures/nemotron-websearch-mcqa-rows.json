@@ -1,0 +1,104 @@
+[
+  {
+    "responses_create_params": {
+      "instructions": "Solve the following problem. You are encouraged to use the tools provided to you to solve the problem, to make sure you can get to the right answer. You must only issue one tool call at a time. Once you are done issuing calls, then return you final answer and put the answer option (and only the option [A, B, C, etc]) inside \\boxed{{}}. The `search` tool helps return search results from google. You can then use the result(s) you find helpful to either `browse` or `search` again. You are encouraged to use tools to have the most grounded answer.",
+      "input": "In a migratory passerine species studied over 10 years, Lack's principle predicts clutch size evolution maximizes the number of fledglings surviving to recruitment (returning to breed). Fledgling recruitment probability (S) exhibits nonlinear density dependence: S = 0.7 / (1 + k*N), where N is the number of fledglings produced locally and k is a scaling constant (k=0.005 per fledgling). However, empirical data reveals an additional carry-over effect: parental investment per egg (I) = 1000 - 10*(C-4) kJ (for C>=4), where C is clutch size. Eggs receiving I < 970 kJ produce fledglings with a 30% *reduction* in their base survival probability *during the subsequent non-breeding season migration* (applied independently of local fledgling density). This reduction multiplies the base recruitment probability S. Recruitment is further subject to stochastic variation (±0.05) around the calculated S for each offspring. Accounting simultaneously for immediate density-dependent survival and the threshold-based carry-over effect influencing future survival, which clutch size C (integer) results in the *highest geometric mean recruitment success per breeding attempt* (fledglings surviving to recruit) over the long term under this model? Assume constant adult survival and no nest predation variation.\nA: 5 eggs\nB: 6 eggs\nC: 7 eggs\nD: 8 eggs",
+      "tools": [
+        {
+          "type": "function",
+          "name": "search",
+          "description": "Search Google for a query and return up to 10 search results.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "The term to search for"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          "strict": true
+        },
+        {
+          "type": "function",
+          "name": "browse",
+          "description": "Returns the cleaned content of a webpage. If the page is too long, it will be truncated to 10,000 words.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "description": "The url of the page to get the content of"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "additionalProperties": false
+          },
+          "strict": true
+        }
+      ],
+      "max_output_tokens": 32768,
+      "temperature": 0.6,
+      "parallel_tool_calls": false
+    },
+    "expected_answer": "C",
+    "task_difficulty_qwen3_32b_avg_8": 0.25
+  },
+  {
+    "responses_create_params": {
+      "instructions": "Solve the following problem. You are encouraged to use the tools provided to you to solve the problem, to make sure you can get to the right answer. You must only issue one tool call at a time. Once you are done issuing calls, then return you final answer and put the answer option (and only the option [A, B, C, etc]) inside \\boxed{{}}. The `search` tool helps return search results from google. You can then use the result(s) you find helpful to either `browse` or `search` again. You are encouraged to use tools to have the most grounded answer.",
+      "input": "In cardiac transplantation, a patient presents with progressive Chronic Allograft Vasculopathy (CAV) confirmed by serial IVUS showing accelerated intimal thickening. The patient has stable immunosuppression levels but a history of CMV infection and poorly controlled dyslipidemia. Which factor is the strongest independent predictor of irreversible CAV progression in this scenario?\nA: Persistent donor-specific HLA antibodies despite plasmapheresis\nB: Intimal hyperplasia >0.5 mm on year 1 surveillance angiography\nC: Concomitant de novo Class II DSA development\nD: Elevated C-reactive protein >3 mg/L on serial measurements\nE: Cytomegalovirus (CMV) viremia ≥10,000 copies/mL\nF: Media layer inflammation with macrophage infiltration\nG: Dyslipidemia with LDL >130 mg/dL despite statin therapy\nH: Downregulation of endothelial protective genes (FOXP3, HMOX1)\nI: Adventitial neovascularization >10 microvessels/hpf\nJ: Recipient CCR5Δ32 homozygous mutation",
+      "tools": [
+        {
+          "type": "function",
+          "name": "search",
+          "description": "Search Google for a query and return up to 10 search results.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "The term to search for"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          "strict": true
+        },
+        {
+          "type": "function",
+          "name": "browse",
+          "description": "Returns the cleaned content of a webpage. If the page is too long, it will be truncated to 10,000 words.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "description": "The url of the page to get the content of"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "additionalProperties": false
+          },
+          "strict": true
+        }
+      ],
+      "max_output_tokens": 32768,
+      "temperature": 0.6,
+      "parallel_tool_calls": false
+    },
+    "expected_answer": "C",
+    "task_difficulty_qwen3_32b_avg_8": 0.5
+  }
+]

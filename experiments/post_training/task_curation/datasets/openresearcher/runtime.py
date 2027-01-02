@@ -1,16 +1,21 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Build the pinned retrieval runtime image that the OpenResearcher actor image layers its index on.
+"""Build the pinned retrieval runtime the OpenResearcher actor image layers its index on.
 
 The runtime carries Pyserini, the JVM, the tokenizer and the image-local retrieval modules. It is
 built through the maintained environment builder from ``RuntimeDockerfile``; ``image_context.py``
 then layers the verified Lucene index and the pinned state file on top of its digest.
+
+Pyserini and a JVM are image-only dependencies, so a regional CPU job that has to index a new corpus
+builds the same pair into its own scratch directory through ``ensure_runtime``. Both paths read the
+pinned requirements from this module, so the versions live in one place.
 """
 
 import argparse
 import logging
 import os
+import subprocess
 from pathlib import Path
 
 from marin.execution.lazy import run
@@ -31,9 +36,18 @@ JAVA_ARCHIVE = (
     "OpenJDK21U-jre_x64_linux_hotspot_21.0.9_10.tar.gz"
 )
 JAVA_SHA256 = "aeab55d064a1a27a3744b0880b9b414077b4ed2b1790817eea3df60aec946431"
+JAVA_DIRECTORY = "java21"
+"""The scratch directory `ensure_runtime` unpacks the JVM into."""
+
+RUNTIME_REQUIREMENTS = ("pyserini==1.2.0", "openai==1.97.0", "transformers==4.53.2", "torch==2.7.0+cpu")
+"""The retrieval runtime the published index was built with, in the order the published runtime declares.
+
+pyserini's Lucene searcher imports its OpenAI encoder module, which builds a client at import; that
+version tolerates an unset key, and no reader of this corpus asks it for an embedding.
+"""
 
 ACTOR_RUNTIME = Environment(
-    requirements=("pyserini==1.2.0", "openai==1.97.0", "transformers==4.53.2", "torch==2.7.0+cpu"),
+    requirements=RUNTIME_REQUIREMENTS,
     files={
         "/opt/java21": Archive(JAVA_ARCHIVE, JAVA_SHA256, "jdk-21.0.9+10-jre"),
         **{
@@ -56,6 +70,32 @@ ACTOR_RUNTIME = Environment(
     },
     dockerfile=Path(__file__).with_name("RuntimeDockerfile"),
 )
+
+
+def ensure_runtime(runtime: Path) -> Path:
+    """A Pyserini venv and a JVM under ``runtime``, reused when an earlier task already built them."""
+    python = runtime / "bin" / "python"
+    if python.is_file():
+        return python
+    subprocess.run(["uv", "venv", "--python", "3.12", str(runtime)], check=True)
+    env = {**os.environ, "UV_EXTRA_INDEX_URL": CPU_PACKAGE_INDEX, "UV_INDEX_STRATEGY": "unsafe-best-match"}
+    subprocess.run(
+        ["uv", "pip", "install", "--python", str(python), *RUNTIME_REQUIREMENTS],
+        check=True,
+        env=env,
+    )
+    java = runtime / JAVA_DIRECTORY
+    java.parent.mkdir(parents=True, exist_ok=True)
+    archive = runtime / "java21.tar.gz"
+    subprocess.run(["curl", "-fsSL", "-o", str(archive), JAVA_ARCHIVE], check=True)
+    java.mkdir(exist_ok=True)
+    subprocess.run(["tar", "-xzf", str(archive), "-C", str(java), "--strip-components=1"], check=True)
+    archive.unlink()
+    return python
+
+
+def java_home(runtime: Path) -> Path:
+    return runtime / JAVA_DIRECTORY
 
 
 def main() -> None:

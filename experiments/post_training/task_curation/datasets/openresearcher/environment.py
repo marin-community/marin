@@ -12,15 +12,15 @@ runtime base and ``image_context.py`` for the state and index layers.
 from taskcompendium.openresearcher import OpenResearcherState
 
 ACTOR_IMAGE = (
-    "ghcr.io/marin-community/rl-data-openresearcher"
-    "@sha256:ff448d3a683247068454eaa67ee7e25e75b5357ee74e80696b5df18d15e016fa"
+    "cr.hf.co/open-athena/rl-data-openresearcher-websearch-mcqa"
+    "@sha256:bb831465881deb10bd9433bc03bb95d43b4a640cb5499272e39ac6abf81bd2c6"
 )
 """The published full-index retrieval image built by this directory's recipe."""
 
 RETRIEVAL = OpenResearcherState(
     implementation_revision="036cceab31e06844720488fd29e504d479777f05",
-    corpus_revision="8367703babe6e080899a48782f365c284c32b668",
-    index_manifest_sha256="3203f0e6387c2e6a3e7509a5d4261cbce2c8e263abb0b72bf2eb580f1929f177",
+    corpus_revision="0573db0c46e42f9272a3d0fd468003bd0292e785e1d00fe2036fa4a8d4649293",
+    index_manifest_sha256="b6eef4def701e87450148991c37dc9c16bec8d2e455bbfc4bbf32746af1b9aa7",
     tokenizer_revision="c1899de289a04d12100db370d81485cdf75e47ca",
     top_k=5,
     snippet_max_tokens=512,
