@@ -85,6 +85,8 @@ class Stream:
         self.expert_maps = None if self.trainer else expert_maps
         self.device = device
         self.local = self.local_group()
+        group_specs = {group.name: group for group in schedule.groups}
+        self.dense_receives = frozenset(item for item in schedule.dense if participant in item.destinations(group_specs))
         # Resolve every view now, so a bad layout fails at startup and not during a sync.
         scratch_bytes = 0
         for item, landing in self.transfers():
@@ -93,10 +95,6 @@ class Stream:
             elif not landing.direct:
                 scratch_bytes = max(scratch_bytes, landing.nbytes)
         self.scratch = torch.empty(scratch_bytes, dtype=torch.uint8, device=device)
-
-    def lands(self, item: DenseBroadcast) -> bool:
-        """Whether this receiver's stage holds the dense tensor."""
-        return not self.trainer and self.local is not None and self.local[0] in item.local_groups
 
     def expert_landing(self, broadcast: ExpertBroadcast) -> Landing:
         return Landing(expert_slot_view(broadcast.entry, self.parameters, self.expert_maps), torch.bfloat16)
@@ -137,7 +135,7 @@ class Stream:
         for item in self.schedule.dense:
             if item.root == self.participant:
                 yield item, None
-            elif self.lands(item):
+            elif item in self.dense_receives:
                 yield item, self.dense_landing(item)
 
     def send(self, item) -> int:
@@ -150,13 +148,14 @@ class Stream:
         if isinstance(item, ExpertBroadcast):
             dist.broadcast(tensor, src=0, group=self.groups[item.group])
             return item.entry.nbytes
-        # One receiver per replica gets the slice from the root. It then broadcasts it to the
-        # rest of its stage.
+
         if self.participant in item.landings:
             dist.broadcast(tensor, src=0, group=self.groups[item.group])
-        local_name, members = self.local
-        origin = next(rank for rank in item.landings if rank in members)
-        dist.broadcast(tensor, src=members.index(origin), group=self.groups[local_name])
+        if item.local_groups:
+            assert self.local is not None
+            name, members = self.local
+            origin = next(rank for rank in item.landings if rank in members)
+            dist.broadcast(tensor, src=members.index(origin), group=self.groups[name])
         return item.source.nbytes
 
     def _run(self, version: int) -> InstallReport:
