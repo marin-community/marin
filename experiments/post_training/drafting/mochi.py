@@ -94,18 +94,6 @@ class Sample(StrEnum):
     ALL = "all"
 
 
-class DraftSize(StrEnum):
-    TWO_LAYERS = "two-layer"
-    ONE_LAYER = "one-layer"
-
-    @property
-    def architecture(self) -> tuple[int, int]:
-        """Return the layer count and FFN width."""
-        if self is DraftSize.ONE_LAYER:
-            return 1, 4096
-        return 2, 6144
-
-
 @dataclass(frozen=True)
 class CachedTraining:
     output: str

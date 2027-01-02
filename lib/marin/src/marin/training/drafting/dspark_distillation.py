@@ -123,8 +123,12 @@ class DraftRecipe:
     seed: int = DEFAULT_DRAFT_SEED
 
     def __post_init__(self) -> None:
-        if self.draft_layers <= 0 or (self.draft_intermediate_size is not None and self.draft_intermediate_size <= 0):
-            raise ValueError("Draft layer count and intermediate size must be positive")
+        if (
+            self.draft_layers <= 0
+            or (self.draft_intermediate_size is not None and self.draft_intermediate_size <= 0)
+            or self.markov_rank <= 0
+        ):
+            raise ValueError("Draft layer count, intermediate size and Markov rank must be positive")
         if not self.feature_taps or tuple(sorted(set(self.feature_taps))) != self.feature_taps:
             raise ValueError("Feature taps must be strictly increasing")
         if self.feature_taps[0] < 0 or self.feature_taps[-1] >= self.data.shape.num_hidden_layers:
