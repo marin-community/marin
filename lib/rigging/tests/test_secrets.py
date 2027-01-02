@@ -19,6 +19,7 @@ from rigging.secrets import (
     is_secret_reference,
     list_secret_names,
     require_secret,
+    resolve_optional_secret_spec,
     resolve_secret_spec,
     secret_file_contents,
     secret_file_environment,
@@ -49,6 +50,19 @@ def test_file_reference_is_resolved_and_trimmed(tmp_path):
 def test_missing_file_is_absent(tmp_path):
     with pytest.raises(SecretResolutionError, match="no secret source produced a value"):
         resolve_secret_spec(f"file:{tmp_path / 'nope'}")
+
+
+def test_optional_spec_is_none_when_every_source_is_absent(monkeypatch, tmp_path):
+    monkeypatch.delenv("PRIMARY", raising=False)
+    assert resolve_optional_secret_spec(("env:PRIMARY", f"file:{tmp_path / 'nope'}")) is None
+
+
+def test_optional_spec_raises_for_a_configured_but_erroring_source(tmp_path):
+    # Optionality covers a credential nobody holds, not one whose source is broken.
+    a_directory = tmp_path / "dir"
+    a_directory.mkdir()
+    with pytest.raises(SecretResolutionError):
+        resolve_optional_secret_spec((f"file:{a_directory}",))
 
 
 def test_unreadable_file_source_fails_hard_not_skipped(tmp_path):

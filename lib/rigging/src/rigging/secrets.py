@@ -326,6 +326,22 @@ def _scheme_of(ref: str) -> str:
     return "unknown"
 
 
+def resolve_optional_secret_spec(spec: SecretSpec) -> ResolvedSecret | None:
+    """Resolve a normalized ordered secret spec, or return None if every source is absent.
+
+    An absent source (unset env / missing file / NOT_FOUND) skips to the next.
+    `None` means no source held the credential, so a caller with an optional
+    credential can carry on. A configured-but-erroring source still raises, so an
+    optional credential never masks denied IAM or an unreadable mount.
+    """
+    for ref in spec:
+        value = _fetch(ref)  # None ⇒ ABSENT (next); raise ⇒ FAILED (propagate)
+        if value is not None:
+            logger.info("resolved a secret from a %s source", _scheme_of(ref))
+            return ResolvedSecret(value=value, source=ref)
+    return None
+
+
 def resolve_secret_spec(spec: str | Sequence[str]) -> ResolvedSecret:
     """Resolve an ordered secret path, first PRESENT source wins.
 
@@ -335,9 +351,7 @@ def resolve_secret_spec(spec: str | Sequence[str]) -> ResolvedSecret:
     refs = as_secret_spec(spec)
     if not refs:
         raise SecretResolutionError("empty secret spec: no sources to resolve")
-    for ref in refs:
-        value = _fetch(ref)  # None ⇒ ABSENT (next); raise ⇒ FAILED (propagate)
-        if value is not None:
-            logger.info("resolved a secret from a %s source", _scheme_of(ref))
-            return ResolvedSecret(value=value, source=ref)
-    raise SecretResolutionError(f"no secret source produced a value (tried: {', '.join(refs)})")
+    resolved = resolve_optional_secret_spec(refs)
+    if resolved is None:
+        raise SecretResolutionError(f"no secret source produced a value (tried: {', '.join(refs)})")
+    return resolved
