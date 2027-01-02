@@ -109,6 +109,10 @@ from experiments.evals.task_configs import (
     TRUTHFULNESS_TASKS,
     XSTORYCLOZE_MULTILINGUAL_TASKS,
 )
+from experiments.evaluation.benchmarks.terminal_bench import (
+    TERMINAL_BENCH_2_1_COMMIT,
+    TERMINAL_BENCH_2_1_REPOSITORY,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -215,16 +219,13 @@ AA_EVALS: tuple[AAEvalConfig, ...] = (
     AAEvalConfig(
         name="Terminal-Bench v2.1",
         subdir="terminal_bench_2_1",
-        source_revision="c5ee500c185224c97cd6caff7866a990a0057f41",
+        source_revision=TERMINAL_BENCH_2_1_COMMIT,
         expected_records=89,
         official_records=89,
         hf_id=None,
         subset=None,
         split="test",
-        source_url=(
-            "https://github.com/harbor-framework/terminal-bench-2-1/archive/"
-            "c5ee500c185224c97cd6caff7866a990a0057f41.zip"
-        ),
+        source_url=f"https://github.com/{TERMINAL_BENCH_2_1_REPOSITORY}/archive/{TERMINAL_BENCH_2_1_COMMIT}.zip",
         record_type=AARecordType.TERMINAL_BENCH_TASK,
         text_fields=("instruction", "solution"),
         coverage_note="All 89 task instructions and oracle solutions from the pinned v2.1 task tree.",
