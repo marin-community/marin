@@ -16,7 +16,6 @@ from pathlib import Path
 from finestore.rl.curation import source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
-from shellbox.image import DockerBuildContext
 from shellbox.machine import CommandSemantics, NetworkPolicy
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.script_grader import grade_script, shipped_files
@@ -52,7 +51,7 @@ DATASET = "six-gym-pg-1.5"
 REPO = "birdsql/six-gym-pg-1.5"
 REVISION = "99f31e959bfbfdf90d57ad3c197b887cb3a48e73"
 SOURCE_ID = source_identifier(SourceOrigin.BIRDSQL, DATASET, "train", None)
-VERSION = "2027.01.01.1"
+VERSION = "2027.01.02.1"
 GRADE_SCRIPT_PATH = Path(__file__).with_name("six_gym_pg_grade.py")
 TRANSACTIONS_PATH = Path(__file__).with_name("six_gym_pg_transactions.py")
 EVALUATOR_ROOT = Path(__file__).with_name("six_gym_pg_eval")
@@ -85,30 +84,11 @@ DATABASE_IMAGES = {
     "netflix": f"{DATABASE_ROOT}@sha256:8b9d9acc83a5e6b27f3dcc40f6376844d168d549c212d2c8d0613ad84ff3cdc8",
     "olympics": f"{DATABASE_ROOT}@sha256:7cd68d6aabbba39c42012267bf50f41d46987039c413ba750835649a595cd411",
     "public_review_platform": f"{DATABASE_ROOT}@sha256:dfcdf24d528c314ffea77cf3884ee8dc73ed2d46b4a77a10bbea3d3ce5f63b75",
+    "book_publishing_company": (
+        "cr.hf.co/open-athena/six-gym-pg-book@sha256:d6e41fa9adbb81a4860d4435b3c23c68b30c2b4769e9892abcc8ab0649b4a07c"
+    ),
 }
-BOOK_DB = "book_publishing_company"
-BOOK_INPUT = "book_publishing_company"
-BOOK_FILES = (
-    "authors.sql",
-    "discounts.sql",
-    "employee.sql",
-    "jobs.sql",
-    "pub_info.sql",
-    "publishers.sql",
-    "roysched.sql",
-    "sales.sql",
-    "stores.sql",
-    "titleauthor.sql",
-    "titles.sql",
-)
-BOOK_DOCKERFILE = """FROM postgres:16
-RUN apt-get update \\
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 python3-pip \\
- && rm -rf /var/lib/apt/lists/*
-WORKDIR /workspace
-COPY databases/ /workspace/
-"""
-DATABASES = set(DATABASE_IMAGES) | {BOOK_DB}
+DATABASES = set(DATABASE_IMAGES)
 EVALUATOR_RESOURCES = shipped_files(EVALUATOR_ROOT, *EVALUATOR_FILES)
 
 
@@ -213,14 +193,7 @@ def _prompt(data: dict) -> str:
     return "\n".join(parts)
 
 
-def _environment(db_id: str, context: ConversionContext) -> EnvironmentRequirements:
-    if db_id == BOOK_DB:
-        book_root = context.inputs[BOOK_INPUT] / "databases" / f"{BOOK_DB}_template"
-        files = [inline_resource(f"databases/{name}", (book_root / name).read_bytes()) for name in BOOK_FILES]
-        docker_build = DockerBuildContext(files=(inline_resource("Dockerfile", BOOK_DOCKERFILE.encode()), *files))
-        machine = {"docker_build": docker_build}
-    else:
-        machine = {"docker_image": DATABASE_IMAGES[db_id]}
+def _environment(db_id: str) -> EnvironmentRequirements:
     return EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         capabilities=("shell", "filesystem"),
@@ -231,11 +204,11 @@ def _environment(db_id: str, context: ConversionContext) -> EnvironmentRequireme
         cpus=MACHINE_CPUS,
         memory_mb=MACHINE_MEMORY_MB,
         storage_mb=MACHINE_STORAGE_MB,
-        **machine,
+        docker_image=DATABASE_IMAGES[db_id],
     )
 
 
-def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     data = row.data
     db_id = str(data.get("db_id") or "")
     if db_id not in DATABASES:
@@ -256,7 +229,7 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         instruction = _prompt(data)
     except (KeyError, TypeError, ValueError) as error:
         return source_defect("malformed_six_gym_pg_row", str(error))
-    environment = _environment(db_id, context)
+    environment = _environment(db_id)
     grader = ScriptGrader(
         argv=("python3", "/tests/grade.py"),
         cwd="/",
@@ -314,8 +287,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 notes=(
                     "5,000 PostgreSQL repair tasks from six_gym_postgresql.jsonl with their released test cases, "
                     "graded by the MIT-licensed BIRD-Critic PostgreSQL evaluator on a fresh copy of the pinned "
-                    "database template. Twelve databases run on digest-pinned shared images; "
-                    "book_publishing_company builds one image from its pinned SQL dumps."
+                    "database template. Every database runs on a digest-pinned image: twelve shared images and "
+                    "the private HF image carrying book_publishing_company's pinned SQL dumps."
                 ),
             ),
             config=CurationRecipe(
@@ -324,14 +297,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 convert=convert,
                 version=VERSION,
                 intended_use=IntendedUse.TRAIN,
-                inputs={
-                    BOOK_INPUT: HfSource(
-                        REPO,
-                        REVISION,
-                        tuple(f"databases/{BOOK_DB}_template/{name}" for name in BOOK_FILES),
-                        SourceFormat.GENERATED,
-                    )
-                },
             ),
         )
     ]

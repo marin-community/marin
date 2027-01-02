@@ -4,8 +4,6 @@
 from collections import Counter
 
 from finestore.rl.licenses import LicenseCheckRule, check_license
-from rigging.filesystem.storage_path import StoragePath
-from shellbox.image import DockerBuildContext
 from taskcompendium.models import Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -97,18 +95,15 @@ def test_six_gym_pg_submissions_run_as_a_role_without_server_privileges():
     assert f"createdb -h 127.0.0.1 -U root {db_id} --template={db_id}_template" in setup
 
 
-def test_six_gym_pg_book_database_builds_from_its_pinned_console_dump(tmp_path):
-    book_root = tmp_path / "databases" / f"{six_gym_pg.BOOK_DB}_template"
-    book_root.mkdir(parents=True)
-    for name in six_gym_pg.BOOK_FILES:
-        (book_root / name).write_text("SELECT 1;\n", encoding="utf-8")
-    context = ConversionContext({six_gym_pg.BOOK_INPUT: StoragePath(str(tmp_path))}, None)
-    task = six_gym_pg.convert(_row(_pg_row(db_id=six_gym_pg.BOOK_DB)), context)
+def test_six_gym_pg_book_database_uses_its_digest_pinned_image():
+    task = six_gym_pg.convert(_row(_pg_row(db_id="book_publishing_company")), ConversionContext({}, None))
     assert isinstance(task, TaskSpec)
-    build = task.environment_requirements.docker_build
-    assert isinstance(build, DockerBuildContext)
-    assert len(build.files) == 1 + len(six_gym_pg.BOOK_FILES)
-    assert "psql" in task.environment_requirements.setup_commands[0]
+    environment = task.environment_requirements
+    assert environment.docker_build is None
+    assert environment.docker_image == six_gym_pg.DATABASE_IMAGES["book_publishing_company"]
+    assert environment.docker_image.startswith("cr.hf.co/open-athena/")
+    assert "@sha256:" in environment.docker_image
+    assert "psql" in environment.setup_commands[0]
 
 
 def test_six_gym_pg_rejects_unknown_database_and_dialect():

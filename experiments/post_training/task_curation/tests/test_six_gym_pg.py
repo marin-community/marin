@@ -10,7 +10,7 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskcompendium.runtime.resources import resource_bytes
 
-from experiments.post_training.task_curation.datasets import six_gym_pg_transactions
+from experiments.post_training.task_curation.datasets import six_gym_pg, six_gym_pg_transactions
 from experiments.post_training.task_curation.datasets.six_gym_pg import convert
 from experiments.post_training.task_curation.datasets.six_gym_pg_transactions import (
     RollbackOnlyConnection,
@@ -55,6 +55,16 @@ def test_conversion_declares_the_solution_file_for_the_prompt_output_and_grader(
     assert meta["db_id"] == "public_review_platform"
     assert meta["preprocess_sql"] == ["CREATE TABLE review (id INTEGER);"]
     assert "SELECT id FROM review;" not in task.context.events[0].content
+
+
+@pytest.mark.parametrize("db_id", sorted(six_gym_pg.DATABASES))
+def test_every_database_runs_on_a_digest_pinned_image(db_id: str):
+    task = convert(_row(db_id=db_id), ConversionContext({}, None))
+    environment = task.environment_requirements
+    assert environment.docker_build is None
+    assert environment.docker_image is not None
+    assert environment.docker_image.startswith("cr.hf.co/open-athena/")
+    assert "@sha256:" in environment.docker_image
 
 
 def test_unknown_database_and_dialect_are_rejected():
