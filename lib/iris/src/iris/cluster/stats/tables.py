@@ -402,6 +402,10 @@ class IrisTaskAttempt:
     ``ts`` between ``started_at`` and ``finished_at``; ``(cluster, root_job_id,
     root_submitted_at_ms, job_id, submitted_at_ms)`` joins ``iris.controller_db__jobs``. ``node_name`` (Kubernetes)
     or ``worker_id`` (worker VMs) places the attempt on a machine.
+
+    ``region`` records the worker's region at assignment and survives worker removal.
+    It is ``None`` for workers without a region attribute, direct-provider attempts,
+    attempts mirrored from federation peers, and rows created before the migration.
     """
 
     key_column: ClassVar[str] = "task_id"
@@ -430,6 +434,7 @@ class IrisTaskAttempt:
     # object; "{}" until assigned or when the backend exposes none.
     topology_json: str
     ts: datetime
+    region: str | None = None
 
 
 class ProfileType(StrEnum):
