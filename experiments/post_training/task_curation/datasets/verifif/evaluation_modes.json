@@ -1,0 +1,14 @@
+{
+ "non-relational": {
+  "mode": "non-relational",
+  "definition": "Judge compliance using instruction and subinstruction-specific descriptions"
+ },
+ "relational_with_subinstruction": {
+  "mode": "relational_with_subinstruction",
+  "definition": "Here a specific type of word called the subinstruction (e.g. metaphor, formal, visual) along with it's description, a relation and a relativity value is provided. Count the number of words that satisfy the subinstruction (given it's description) Using the relation, compare the counted word to the relativity value to make the determination."
+ },
+ "relational_without_subinstruction": {
+  "mode": "relational_without_subinstruction",
+  "definition": "Here only a relation and a relativity value is provided. Count the number of words that satisfy the context specific based on the **instruction description** (e.g emotionally expressive adjectives). Using the relation, compare the counted word to the relativity value to make the determination."
+ }
+}
