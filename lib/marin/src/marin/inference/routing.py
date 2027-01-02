@@ -158,6 +158,14 @@ class EndpointRouter:
         self._picks[chosen.address] += 1
         return chosen.address
 
+    def record_connection_failure(self, base_url: str) -> None:
+        """Cool down a replica whose inference connection failed, even when its metrics answered."""
+        address = _normalized(base_url.removesuffix(API_SUFFIX))
+        with self._lock:
+            self._cooldown_until[address] = self._clock() + self._failure_cooldown_seconds
+            self._loads = tuple(load for load in self._loads if load.address != address)
+            self._sampled_at = float("-inf")
+
     def reset(self) -> None:
         """Discard the cached sample, so the next resolution probes every registration again."""
         with self._lock:

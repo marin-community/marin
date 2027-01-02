@@ -33,7 +33,7 @@ import pyarrow.parquet as pq
 from iris.client.client import iris_ctx
 from levanter.compat.hf_checkpoints import load_tokenizer
 from marin.evaluation.task_worker import MODEL_REQUEST_RETRIES, execution_config
-from marin.inference.routing import openai_base_url
+from marin.inference.routing import DEFAULT_REGISTRATION_WAIT_SECONDS, openai_base_url, router_for
 from marin.rollouts import shards
 from marin.rollouts.evaluation import (
     EpisodeBudget,
@@ -280,27 +280,19 @@ def harnesses(
 class EndpointRefreshingTransport(httpx.AsyncHTTPTransport):
     """Resolve an Iris endpoint dynamically so teacher pod restarts do not pin the runner to a dead IP."""
 
-    def __init__(self, endpoint_name: str, *, wait_seconds: float = 300.0, refresh_interval: float = 30.0) -> None:
+    def __init__(self, endpoint_name: str, *, wait_seconds: float = DEFAULT_REGISTRATION_WAIT_SECONDS) -> None:
         super().__init__()
-        self._endpoint_name = endpoint_name
+        self._router = router_for(endpoint_name)
         self._wait_seconds = wait_seconds
-        self._refresh_interval = refresh_interval
-        self._instances: list[str] = []
-        self._last_refresh: float = 0.0
-        self._index: int = 0
-        self._lock = asyncio.Lock()
 
-    async def _pick_base(self, *, force_refresh: bool = False) -> httpx.URL:
-        """Ask the shared router for the least-outstanding live replica, refreshing on a retry."""
-        base = await asyncio.to_thread(
-            openai_base_url, self._endpoint_name, wait_seconds=self._wait_seconds, fresh=force_refresh
-        )
+    async def _pick_base(self) -> httpx.URL:
+        base = await asyncio.to_thread(self._router.base_url, wait_seconds=self._wait_seconds)
         return httpx.URL(base)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         last_error: Exception | None = None
         for attempt in range(3):
-            base = await self._pick_base(force_refresh=(attempt > 0))
+            base = await self._pick_base()
             rewritten = request.url.copy_with(scheme=base.scheme, host=base.host, port=base.port)
             new_req = httpx.Request(
                 method=request.method,
@@ -313,9 +305,10 @@ class EndpointRefreshingTransport(httpx.AsyncHTTPTransport):
                 return await super().handle_async_request(new_req)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as err:
                 last_error = err
+                self._router.record_connection_failure(str(base))
                 logger.warning(
                     "Endpoint %s connection error to %s (attempt %d/3), refreshing instances: %s",
-                    self._endpoint_name,
+                    self._router.name,
                     base,
                     attempt + 1,
                     err,

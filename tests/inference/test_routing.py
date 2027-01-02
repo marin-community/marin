@@ -107,6 +107,20 @@ def test_an_unresponsive_registration_is_skipped_and_then_retried_after_its_cool
     assert router.base_url(wait_seconds=0) == "http://dead:1/v1"
 
 
+def test_a_model_connection_failure_cools_down_a_replica_with_healthy_metrics() -> None:
+    fleet = Fleet({"proxy:1": (0, 0), "live:2": (9, 0)}, brokered={"proxy:1"})
+    clock = Clock()
+    router = make_router(fleet, clock)
+
+    failed_base = router.base_url(wait_seconds=0)
+    assert failed_base == "http://proxy:1/v1"
+    router.record_connection_failure(failed_base)
+
+    assert router.base_url(wait_seconds=0) == "http://live:2/v1"
+    clock.now += 61
+    assert router.base_url(wait_seconds=0) == "http://proxy:1/v1"
+
+
 def test_a_proxy_without_vllm_gauges_is_a_healthy_registration() -> None:
     fleet = Fleet({"proxy:1": (0, 0), "busy:2": (10, 0)}, brokered={"proxy:1"})
     router = make_router(fleet, Clock())
