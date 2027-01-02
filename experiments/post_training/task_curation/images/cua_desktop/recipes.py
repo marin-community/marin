@@ -26,7 +26,6 @@ CONTEXT_FILES = {
 OFFICE_REQUIREMENTS = (
     "openpyxl==3.1.5",
     "pyautogui==0.9.54",
-    "ezodf==0.3.2",
     "lxml==6.2.1",
     "python-docx==1.2.0",
     "python-pptx==1.0.2",
@@ -40,6 +39,7 @@ OFFICE_REQUIREMENTS = (
     "pikepdf==10.17.0",
     "mutagen==1.48.1",
     "msoffcrypto-tool==6.0.0",
+    # pyexcel-ods3 owns the ezodf module through its pyexcel-ezodf dependency.
     "pyexcel-ods3==0.6.1",
     "pyexcel-ods==0.6.0",
     "PyPDF2==3.0.1",
@@ -69,6 +69,7 @@ OFFICE_APT = (
     "ca-certificates",
     "xvfb",
     "xauth",
+    "evince",
     "openbox",
     "xdotool",
     "imagemagick",
