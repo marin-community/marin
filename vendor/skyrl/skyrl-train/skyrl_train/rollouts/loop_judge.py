@@ -81,15 +81,13 @@ def _judgeable_groups(
     excluded: list[bool],
     timeout_masks: list[list[int] | None] | None,
 ) -> list[list[int]]:
-    """Return the groups whose final row is a verified failure this run may judge."""
+    """Return groups ending in a verified failure or an eligible masked timeout."""
     verifications = output["verification_results"]
     judgeable = []
     for group in shaping_groups(output.get("is_last_step"), len(raw)):
         last = group[-1]
         result = verifications[last]
-        if result is None or result.status != VerificationStatus.VERIFIED or result.passed is True:
-            continue
-        if raw[last] > 0:
+        if result is None or result.passed is True or raw[last] > 0:
             continue
         timeout_mask = None if timeout_masks is None else timeout_masks[last]
         if timeout_mask is not None and excluded[last]:
@@ -97,7 +95,11 @@ def _judgeable_groups(
             # verdict may restore; the rest of its group must stay judgeable.
             if any(excluded[index] for index in group if index != last) or not any(timeout_mask):
                 continue
-        elif any(excluded[index] for index in group) or not any(output["loss_masks"][last]):
+        elif (
+            result.status != VerificationStatus.VERIFIED
+            or any(excluded[index] for index in group)
+            or not any(output["loss_masks"][last])
+        ):
             continue
         judgeable.append(group)
     return judgeable
@@ -399,7 +401,9 @@ class LoopJudgeCallback:
         await asyncio.gather(
             *(
                 self._judge(request, output, group)
-                for group in _judgeable_groups(output, raw, excluded, timeout_masks)
+                for group in _judgeable_groups(
+                    output, raw, excluded, timeout_masks if self.config.judge_masked_timeouts else None
+                )
             )
         )
         if output.get("reward_shaping_components") is not None:

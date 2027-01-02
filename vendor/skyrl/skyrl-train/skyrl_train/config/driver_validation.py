@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from rigging.secrets import require_secret
-from rigging.task_errors import AGENT_TIMEOUT_ERROR
+from rigging.task_errors import AGENT_TIMEOUT_ERROR, TRIAL_TIMEOUT_ERROR
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_error_handling import ErrorHandlingConfig, effective_failure_treatment
 
@@ -31,6 +31,7 @@ from skyrl_train.config.objective_spec import BUILTIN_LOSS_SPECS, rollout_logpro
 from skyrl_train.config.progress import ProgressSettings
 from skyrl_train.config.query_bias import resolve_grug_query_bias_update
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
+from skyrl_train.config.route_capture import route_capture_requested
 from skyrl_train.config.rollout_validation import EntrypointOperation, validate_rollout_launch
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
 from skyrl_train.config.utils import (
@@ -211,12 +212,13 @@ def validate_loop_judge_config(cfg: DictConfig) -> None:
             "no verdict ever arrives for a masked timeout otherwise"
         )
     error_handling = ErrorHandlingConfig.from_mapping(OmegaConf.to_container(cfg.generator.error_handling))
-    timeout_treatment = effective_failure_treatment(AGENT_TIMEOUT_ERROR, error_handling)
-    if timeout_treatment is not ErrorTreatment.MASK:
+    if not any(
+        effective_failure_treatment(timeout, error_handling) is ErrorTreatment.MASK
+        for timeout in (AGENT_TIMEOUT_ERROR, TRIAL_TIMEOUT_ERROR)
+    ):
         raise ValueError(
-            "generator.loop_judge.judge_masked_timeouts requires AgentTimeoutError's effective "
-            f"training treatment to be mask; the error-handling overrides resolve it to "
-            f"{timeout_treatment.value}, so no judged timeout row is ever masked"
+            "generator.loop_judge.judge_masked_timeouts requires the effective training treatment to be mask "
+            "for AgentTimeoutError or TrialTimeoutError"
         )
     if bool(cfg.trainer.step_wise_training):
         raise ValueError(
@@ -572,11 +574,7 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
     # bf16-tie floor; job 905835 / DCP GQA-LSE fp32 fix). Fail-closed by default — without
     # the env var the original hard assertion stands. (Mirrors the vLLM guard so the two
     # never disagree; the SIF's vLLM honors the same flag.)
-    r3_capture = (
-        bool(gen.get("enable_return_routed_experts", False))
-        or bool(gen.get("engine_init_kwargs", {}).get("enable_return_routed_experts", False))
-        or moe_router_replay_requested(cfg)
-    )
+    r3_capture = route_capture_requested(gen) or moe_router_replay_requested(cfg)
     allow_routed_experts_dcp = os.environ.get("VLLM_ALLOW_ROUTED_EXPERTS_DCP", "0") == "1"
     if r3_capture and allow_routed_experts_dcp:
         logger.warning(

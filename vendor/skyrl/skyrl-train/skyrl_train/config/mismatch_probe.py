@@ -9,6 +9,7 @@ from skyrl_train.config.behavior_logprobs import (
     ROLLOUT_LOGPROB_ENGINE_OPTIONS,
     validate_behavior_logprob_sampling,
 )
+from skyrl_train.config.route_capture import route_capture_requested
 from skyrl_train.mismatch_probe.modes import (
     NATIVE_MODE,
     REPEAT_MODE,
@@ -100,8 +101,7 @@ def validate_mismatch_probe_config(
     if any(TRAINER_MODES[mode].requires_routes for mode in modes):
         policy = trainer.get("policy") or {}
         megatron = policy.get("megatron_config") or {}
-        capture = generator.get("enable_return_routed_experts") or engine_options.get("enable_return_routed_experts")
-        if not capture or not megatron.get("moe_router_replay"):
+        if not route_capture_requested(generator) or not megatron.get("moe_router_replay"):
             raise ValueError("trainer.mismatch_probe replay modes require route capture and Megatron route consumption")
         topk = megatron.get("moe_router_topk")
         if topk is not None and topk < 2:

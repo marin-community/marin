@@ -95,8 +95,8 @@ async def judge_trajectory_batch(
 ) -> None:
     """Apply the loop judge after shaping, before the batch is admitted.
 
-    Judging charges terminal rewards of verified failures, so it runs after
-    static shaping and before any consumer reads the rewards.
+    Judging can charge verified failures and eligible masked timeouts.
+    Run it after static shaping and before any consumer reads the rewards.
     """
     await loop_judge.apply(input_batch, output)
 

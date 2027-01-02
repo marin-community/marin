@@ -657,14 +657,19 @@ includes failures in mixed pass/fail groups. During evaluation, the judge
 records verdicts and preserves the existing rewards.
 
 **Masked wall-clock timeouts:** Set `judge_masked_timeouts` explicitly when
-enabling the judge. Setting it to `true` adds failed, masked `total_turn_timeout`
-rows with trainable transcripts and any required behavior logprobs. This requires
-`AgentTimeoutError`'s effective training treatment to be mask — the same
-classification the projection applies, so listing the exception in
-`error_handling.passthrough_exceptions` as well as `mask_exceptions` is rejected
-— plus whole-trajectory projection. A run with `apply_overlong_filtering` keeps
-a timeout whose response does not end in EOS unjudged, because the overlong
-filter would strip its tokens. A flagged training verdict restores the loss
+enabling the judge. Setting it to `true` allows two types of masked failures
+with whole-trajectory projection and a trainable transcript:
+
+- `AgentTimeoutError` from a failed `total_turn_timeout` stop.
+- `TrialTimeoutError` from a whole-attempt deadline, including during grading.
+  The attempt can qualify without a verifier score.
+
+At least one type must have an effective training treatment of mask. If a
+timeout type has an effective treatment of passthrough, only the other type
+can qualify. Attempts with unconfirmed cleanup, missing
+required behavior logprobs, or missing required routed-expert evidence stay
+out of judging. With `apply_overlong_filtering`, a response that lacks a
+terminal EOS also stays out of judging. A flagged training verdict restores the loss
 mask, returns the row to the group baseline, refreshes
 `generate/tis/aligned_tokens` by the restored tokens, and applies the loop
 penalty to its zero task reward. Clean verdicts, failed calls, and evaluation
