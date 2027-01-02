@@ -55,6 +55,41 @@ def test_online_host_context_slices_match_global_learner_packing(expert_size, co
                 np.testing.assert_array_equal(have, want[expert::expert_size, None, columns])
 
 
+@pytest.mark.parametrize("context_size", [1, 2, 4])
+def test_packed_predictors_keep_fractional_weights_and_distinct_policy_scores(context_size):
+    model = GrugModelConfig(vocab_size=32, num_layers=1, num_experts=4, num_experts_per_token=2)
+    rows = tuple(
+        ReplayRow(
+            tokens=np.array(tokens),
+            loss_mask=np.array(weights),
+            advantages=np.array([1.0, -1.0]),
+            old_logprobs=np.array(old),
+            rollout_logprobs=np.array(behavior),
+            replay_experts=np.array([[[1, 2]], [[2, 3]]], np.uint16),
+        )
+        for tokens, weights, old, behavior in [
+            ([1, 2, 3, 4], [0.25, 0.75], [-1, -2], [-1.5, -2.25]),
+            ([5, 6, 7], [0.0, 0.5], [-3, -4], [-3.25, -4.75]),
+        ]
+    )
+    batch = OnlineBatch(rows, tuple(np.zeros(2, np.int32) for _ in rows), captured_tokens=4)
+    hosts = split_online(batch, host_count=2, gpus_per_host=context_size, context_size=context_size, sequence_length=8)
+    weights, old_scores, rollout_scores = [], [], []
+    for host in hosts:
+        for rank, shard in enumerate(host):
+            part = pack_rank(shard, model=model, context_rank=rank, context_size=context_size)
+            assert part.old_logprobs is not None and part.rollout_logprobs is not None
+            active = part.loss_mask > 0
+            weights.extend(part.loss_mask.ravel())
+            old_scores.extend(part.old_logprobs[active])
+            rollout_scores.extend(part.rollout_logprobs[active])
+
+    # Token 4 ends a document and token 5 predicts a masked action. The second host gets only padding.
+    np.testing.assert_array_equal(weights, [0, 0.25, 0.75, 0, 0, 0.5, 0, 0] + [0] * 8)
+    np.testing.assert_array_equal(old_scores, [-1, -2, -4])
+    np.testing.assert_array_equal(rollout_scores, [-1.5, -2.25, -4.75])
+
+
 def test_context_shards_preserve_masked_routes_and_cross_boundary_labels():
     # The first response starts at token 4. Its predictor belongs to rank 0.
     # Rank 2 sees only observations. A masked model token still has a route.
