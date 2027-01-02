@@ -38,7 +38,11 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.seed_rollouts.agentic.teachers import RETIRED_TEACHERS
 from experiments.seed_rollouts.hublot.source_intent import ATLAS_SOURCE_REVISION, SFT_ONLY_SOURCES
 from experiments.seed_rollouts.source_holds import AGGREGATE_ONLY_SOURCES
-from experiments.seed_rollouts.training_quarantine import AUDITED_TRACES, EXCLUDED_TRAINING_SOURCES
+from experiments.seed_rollouts.training_quarantine import (
+    ATLAS_EVALUATION_ONLY_PREFIX,
+    AUDITED_TRACES,
+    EXCLUDED_TRAINING_SOURCES,
+)
 
 logger = logging.getLogger("hublot155.store")
 
@@ -1131,6 +1135,7 @@ def _init_db(db_path: Path) -> None:
             ("superseded_outcome", "TEXT"),
             ("grade_overlay_release", "TEXT"),
             ("length_stop_original_reward", "REAL"),
+            ("training_exclusion_reason", "TEXT"),
         ):
             if column not in rollout_cols:
                 conn.execute(f"ALTER TABLE rollouts ADD COLUMN {column} {data_type}")
@@ -2090,6 +2095,7 @@ class SeedRolloutStore:
         conn.execute("DELETE FROM rollouts")
         length_stop_parameters = ", ".join("?" for _ in LENGTH_STOP_REASONS)
         excluded_source_parameters = ", ".join("?" for _ in EXCLUDED_TRAINING_SOURCES)
+        atlas_evaluation_only = ATLAS_EVALUATION_ONLY_PREFIX + "?*"
         conn.execute(
             f"""
             WITH infra_only_packs AS (
@@ -2205,7 +2211,8 @@ class SeedRolloutStore:
                       AND prior.task_id = chosen.task_id AND prior.teacher_revision IS chosen.teacher_revision
                       AND prior.parquet_path != chosen.parquet_path
                       AND prior_file.mtime < protection.cutoff
-                      AND prior.training_exclusion_reason IS NULL AND quarantine.shard_id IS NULL
+                      AND (prior.training_exclusion_reason IS NULL OR prior.training_exclusion_reason GLOB ?)
+                      AND quarantine.shard_id IS NULL
                       AND (prior.source != ? OR prior.shard_id GLOB ?)
                       AND COALESCE(CASE WHEN correction.release IS NULL THEN prior.outcome
                                         ELSE correction.canonical_outcome END, '')
@@ -2247,7 +2254,7 @@ class SeedRolloutStore:
                 grade, error_class, prompt_tokens, completion_tokens,
                 turns, wall_seconds, teacher_repo, teacher_revision, teacher_license,
                 task_license, sandbox_org, superseded_grade, superseded_outcome, grade_overlay_release,
-                length_stop_original_reward
+                length_stop_original_reward, training_exclusion_reason
             )
             SELECT
                 r.pool_task_key, r.teacher, r.mode, r.task_id, r.source, r.harness,
@@ -2258,20 +2265,26 @@ class SeedRolloutStore:
                 r.prompt_tokens, r.completion_tokens, r.turns, r.wall_seconds, r.teacher_repo,
                 r.teacher_revision, r.teacher_license, r.task_license, r.sandbox_org,
                 r.superseded_grade, r.superseded_outcome, r.release,
-                CASE WHEN r.length_stop AND r.reward > 0 THEN r.reward END
+                CASE WHEN r.length_stop AND r.reward > 0 THEN r.reward END,
+                r.training_exclusion_reason
             FROM canonical_rows r
             -- Filter after canonical selection so older grades cannot reappear.
             LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
             LEFT JOIN audited_training_exclusions quarantine
                 ON quarantine.shard_id = r.shard_id AND quarantine.pool_task_key = r.pool_task_key
                AND quarantine.source = r.source
-            WHERE quarantine.shard_id IS NULL AND r.training_exclusion_reason IS NULL
+            WHERE quarantine.shard_id IS NULL
+              AND (r.training_exclusion_reason IS NULL OR r.training_exclusion_reason GLOB ?)
               AND (failures.parquet_path IS NULL OR r.reward IS NOT NULL)
               AND r.source NOT IN ({excluded_source_parameters})
             """,
             (
-                *(MATH_PROOFS_SOURCE, MATH_PROOFS_REPAIRED_SHARDS) * 3,
+                *(MATH_PROOFS_SOURCE, MATH_PROOFS_REPAIRED_SHARDS) * 2,
+                atlas_evaluation_only,
+                MATH_PROOFS_SOURCE,
+                MATH_PROOFS_REPAIRED_SHARDS,
                 *sorted(LENGTH_STOP_REASONS),
+                atlas_evaluation_only,
                 *EXCLUDED_TRAINING_SOURCES,
             ),
         )
@@ -3901,6 +3914,7 @@ class SeedRolloutStore:
                     "outcome": meta["outcome"],
                     "grade": grade,
                     "pass_status": pass_status,
+                    "training_exclusion_reason": meta["training_exclusion_reason"],
                     "error_class": meta["error_class"],
                     "prompt_tokens": meta["prompt_tokens"],
                     "completion_tokens": meta["completion_tokens"],

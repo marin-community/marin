@@ -11,6 +11,7 @@ from typing import Any
 
 SYSTEMVERILOG = "AI-Institute-BSC/SystemVerilog-RL-12k"
 REASON = "network reward hack: fetched hidden DUT"
+ATLAS_EVALUATION_ONLY_PREFIX = "Atlas Excluded (evaluation only): "
 EXCLUDED_TRAINING_SOURCES = {
     "nvidia/When2Call": "SFT-only, excluded from #155",
     "ricdomolm/caselawqa-8k": "Atlas license exclusion",

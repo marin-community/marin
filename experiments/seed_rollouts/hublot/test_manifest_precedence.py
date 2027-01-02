@@ -15,7 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from experiments.seed_rollouts.hublot import store
-from experiments.seed_rollouts.training_quarantine import AUDITED_TRACES, REASON
+from experiments.seed_rollouts.training_quarantine import ATLAS_EVALUATION_ONLY_PREFIX, AUDITED_TRACES, REASON
 
 KEYS = [
     "programgym_programgym_1648:gocarina--gocsv.0735908",
@@ -460,6 +460,34 @@ def test_quarantined_rows_keep_raw_grades_and_are_excluded_from_production(tmp_p
         visible = conn.execute("SELECT pool_task_key, grade FROM rollouts").fetchall()
     assert raw == {historical_key: (1.0, None), "future-key": (1.0, REASON), "clean-key": (1.0, None)}
     assert [tuple(row) for row in visible] == [("clean-key", 1.0)]
+
+
+def test_atlas_evaluation_only_grades_remain_visible_with_training_exclusion(tmp_path: Path) -> None:
+    agentic = tmp_path / "agentic"
+    reason = ATLAS_EVALUATION_ONLY_PREFIX + "license-missing"
+    _write_rollout_parquet(
+        agentic / "rollouts" / "atlas-evaluation.parquet",
+        shard_id="atlas-evaluation",
+        grade=1.0,
+        outcome="graded",
+        keys=["atlas-key"],
+        source="artillerywu/DeepResearch-9K",
+        training_exclusion_reason=reason,
+    )
+    index = store.SeedRolloutStore(
+        db_path=tmp_path / "hublot.sqlite",
+        nonagentic_root=str(tmp_path / "chat"),
+        agentic_root=str(agentic),
+        configure_s3=False,
+    )
+    index.refresh()
+
+    assert index.get_overview(mode="agentic")["totals"]["graded_rows"] == 1
+    task = index.get_task_detail("atlas-key")
+    assert task is not None
+    (rollout,) = task["rollouts"]
+    assert rollout["grade"] == 1.0
+    assert rollout["training_exclusion_reason"] == reason
 
 
 def test_excluded_sources_drop_from_production_but_preserve_archive(tmp_path: Path) -> None:
