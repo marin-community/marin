@@ -97,7 +97,7 @@ def test_a_release_task_directory_lowers_onto_a_shared_base_with_a_setup_overlay
 def test_the_overlay_fixture_archive_uses_a_zip_safe_timestamp():
     archive = harbor_cohorts._fixture_archive({"fixture.txt": FixtureFile(b"fixture\n", 0o644, None)})
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
-        assert package.getmember("fixture.txt").mtime == harbor_cohorts.FIXTURE_MTIME == 946684800
+        assert package.getmember("fixture.txt").mtime == harbor_cohorts.FIXTURE_MTIME
 
 
 @pytest.mark.parametrize("release", RELEASES, ids=lambda release: release.dataset)

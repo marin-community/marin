@@ -350,7 +350,10 @@ def _repair_go_toolchain(directory: Path) -> None:
 
 
 def prepare_repo2rlenv_package(directory: Path) -> float | None:
-    """Rewrite a Repo2RLEnv package in place: egress-guard host pins become setup and Go builds get their toolchain."""
+    """Rewrite a Repo2RLEnv package in place: egress-guard host pins become setup and Go builds get their toolchain.
+
+    Returns the declared setup timeout when host pins were written, or ``None`` when none were.
+    """
     pins = _egress_guard_host_pins(directory)
     setup_timeout = _write_host_pins(directory, pins) if pins else None
     _repair_go_toolchain(directory)

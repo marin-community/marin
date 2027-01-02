@@ -44,6 +44,7 @@ from finestore.rl.licenses import (
     LicenseReceipt,
 )
 from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.importers.harbor.compose import COMPOSE_FILENAMES
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import GraderMachine, TaskSpec
@@ -1512,11 +1513,7 @@ def _strip_programgen_compose_hardening(directory: Path) -> None:
     """Drop programgen's Compose hardening file, whose flags Shellbox cannot express."""
     environment = directory / "environment"
     compose = next(
-        (
-            environment / name
-            for name in ("docker-compose.yaml", "docker-compose.yml", "compose.yaml", "compose.yml")
-            if (environment / name).is_file()
-        ),
+        (environment / name for name in COMPOSE_FILENAMES if (environment / name).is_file()),
         None,
     )
     if compose is None:
@@ -1546,6 +1543,7 @@ def _migrate_environment_network_mode(directory: Path) -> None:
 
 
 def prepare_programgen_package(directory: Path) -> float | None:
+    """Normalize ProgramGen's task.toml and Compose, then return the setup timeout or None."""
     _migrate_environment_network_mode(directory)
     _strip_programgen_compose_hardening(directory)
     return prepare_repo2rlenv_package(directory)
