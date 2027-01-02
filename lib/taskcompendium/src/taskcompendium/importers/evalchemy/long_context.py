@@ -31,15 +31,34 @@ def official_tokenizer():
     return get_encoding("o200k_base")
 
 
+def official_prompt_token_count(row: dict) -> int:
+    encode = official_tokenizer().encode
+    return sum(len(encode(message["content"])) for message in json.loads(row["prompt"]))
+
+
 def official_token_count(row: dict) -> int:
     encode = official_tokenizer().encode
-    return sum(len(encode(message["content"])) for message in json.loads(row["prompt"])) + len(encode(row["answer"]))
+    return official_prompt_token_count(row) + len(encode(row["answer"]))
 
 
 def decode_mrcr(row: dict) -> dict:
     """Attach official counts without materializing a full Parquet row group."""
-    tokens = official_token_count(row)
-    return {**row, "official_tokens": tokens, "mrcr_bin_upper": mrcr_bin(tokens)}
+    prompt_tokens = official_prompt_token_count(row)
+    tokens = prompt_tokens + len(official_tokenizer().encode(row["answer"]))
+    return {
+        **row,
+        "official_prompt_tokens": prompt_tokens,
+        "official_tokens": tokens,
+        "mrcr_bin_upper": mrcr_bin(tokens),
+    }
+
+
+def mrcr_fits_window(row: dict, _context: ConversionContext, *, max_prompt_tokens: int) -> bool:
+    """Keep rows whose official prompt token count fits within the variant's prompt budget."""
+    prompt_tokens = (
+        row["official_prompt_tokens"] if "official_prompt_tokens" in row else official_prompt_token_count(row)
+    )
+    return prompt_tokens <= max_prompt_tokens
 
 
 def read_mrcr(path: StoragePath, _context: ConversionContext):
