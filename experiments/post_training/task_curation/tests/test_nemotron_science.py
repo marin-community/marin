@@ -82,6 +82,16 @@ def test_mcqa_rows_use_the_option_letter_comparator():
     assert "private reasoning" not in task.context.events[0].content
 
 
+def test_rows_with_an_integer_atlas_locator_are_detected_from_content():
+    row = _row("0", f"Which process is shown?\n\n{OPTIONS}", "The final answer is\u202fF.")
+    task = nemotron_science.convert(row, ConversionContext({}, None))
+    assert isinstance(task, TaskSpec), task
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, McqSpec)
+    assert spec.expected == "F"
+    assert task.labels["split"] == "MCQ"
+
+
 def test_rqa_rows_use_the_reference_judge_over_the_boxed_answer():
     row = _row(
         "data/RQA.jsonl",

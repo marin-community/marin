@@ -50,13 +50,15 @@ JUDGE_INCOMPLETE_RETRY_TOKENS = 8192
 
 OPTION_LABEL = re.compile(r"(?m)^\s*([A-Z])[.)]\s")
 FINAL_LINE_LETTER = re.compile(r"^[\s*_$(\[]*([A-Za-z])[\s*_$)\].]*$")
+MARKUP = r"(?:\s|\*|_|\u202f)*"
+LETTER = r"[\(\[]*([A-Z])[\)\]]*"
 ANSWER_PATTERNS = (
-    re.compile(r"The Best Answer is\s*\**\s*\(?([A-Z])\)?", re.IGNORECASE),
-    re.compile(r"Best Answer\s*(?:is|:)\s*\**\s*\(?([A-Z])\)?", re.IGNORECASE),
-    re.compile(r"(?:The\s+)?Final Answer\s*(?:is|:)\s*[\s\u202f]*\**\s*\(?([A-Z])\)?", re.IGNORECASE),
-    re.compile(r"(?:The\s+)?(?:Correct\s+)?Answer\s*(?:is|:)\s*[\s\u202f]*\**\s*\(?([A-Z])\)?", re.IGNORECASE),
-    re.compile(r"Correct\s+(?:Answer|Option|Choice)\s*(?:is|:)\s*\**\s*\(?([A-Z])\)?", re.IGNORECASE),
-    re.compile(r"\bOption\s+\(?([A-Z])\)?", re.IGNORECASE),
+    re.compile(rf"The Best Answer is{MARKUP}{LETTER}", re.IGNORECASE),
+    re.compile(rf"Best Answer\s*(?:is|:){MARKUP}{LETTER}", re.IGNORECASE),
+    re.compile(rf"(?:The\s+)?Final Answer\s*(?:is|:){MARKUP}{LETTER}", re.IGNORECASE),
+    re.compile(rf"(?:The\s+)?(?:Correct\s+)?Answer\s*(?:is|:){MARKUP}{LETTER}", re.IGNORECASE),
+    re.compile(rf"Correct\s+(?:Answer|Option|Choice)\s*(?:is|:){MARKUP}{LETTER}", re.IGNORECASE),
+    re.compile(rf"\bOption\s+{MARKUP}{LETTER}", re.IGNORECASE),
 )
 
 NOTES = (
@@ -157,15 +159,27 @@ def _evidence(data: Mapping[str, Any], split: str) -> dict[str, Any]:
     return evidence
 
 
+def _row_split(row: RawRow, prompt: str, assistant: str) -> str:
+    """Name the subset for a row; Atlas v2 rows carry only an integer locator, so infer from content."""
+    source_file = row.source.row.split(":", 1)[0]
+    if source_file == MCQ_FILE:
+        return "MCQ"
+    if source_file == RQA_FILE:
+        return "RQA"
+    if option_count(prompt) > 0 or mcq_reference_letter(assistant) is not None:
+        return "MCQ"
+    return "RQA"
+
+
 def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Convert one MCQA or RQA row into a single-turn science task."""
     events = _events(row.data)
     if events is None:
         return source_defect("invalid_messages", "Expected one user message and one assistant message with text")
     prompt, assistant = events
-    source_file = row.source.row.split(":", 1)[0]
     uuid = str(row.data.get("uuid") or "")
-    if source_file == MCQ_FILE:
+    split = _row_split(row, prompt, assistant)
+    if split == "MCQ":
         options = option_count(prompt)
         letter = mcq_reference_letter(assistant)
         if options == 0:
@@ -181,27 +195,25 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
                 "labels": {"source_id": SOURCE_ID, "split": "MCQ", "uuid": uuid},
             }
         )
-    if source_file == RQA_FILE:
-        boxed = extract_boxed(assistant)
-        if boxed is None or not boxed.strip():
-            return source_defect("missing_boxed_answer", "RQA assistant reference has no boxed answer")
-        spec = standard_judge(
-            rubric=RUBRIC_REFERENCE,
-            question=prompt,
-            references=(boxed.strip(),),
-            exact_gate=False,
-            sampling=JudgeSamplingParams(temperature=0.0),
-            max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
-            incomplete_retry_tokens=JUDGE_INCOMPLETE_RETRY_TOKENS,
-        )
-        task = answer_task(row, prompt=prompt, spec=spec, evidence=_evidence(row.data, "RQA"))
-        return task.model_copy(
-            update={
-                "tags": ("rlvr", "single-turn", "science", "chemistry", "judge", "license:cc-by-4.0"),
-                "labels": {"source_id": SOURCE_ID, "split": "RQA", "uuid": uuid},
-            }
-        )
-    return source_defect("unknown_split", f"Unexpected source file {source_file!r}")
+    boxed = extract_boxed(assistant)
+    if boxed is None or not boxed.strip():
+        return source_defect("missing_boxed_answer", "RQA assistant reference has no boxed answer")
+    spec = standard_judge(
+        rubric=RUBRIC_REFERENCE,
+        question=prompt,
+        references=(boxed.strip(),),
+        exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
+        max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        incomplete_retry_tokens=JUDGE_INCOMPLETE_RETRY_TOKENS,
+    )
+    task = answer_task(row, prompt=prompt, spec=spec, evidence=_evidence(row.data, "RQA"))
+    return task.model_copy(
+        update={
+            "tags": ("rlvr", "single-turn", "science", "chemistry", "judge", "license:cc-by-4.0"),
+            "labels": {"source_id": SOURCE_ID, "split": "RQA", "uuid": uuid},
+        }
+    )
 
 
 def golden_control(task: TaskSpec) -> ControlSubmission | None:
