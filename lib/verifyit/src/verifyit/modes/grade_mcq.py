@@ -32,7 +32,10 @@ from verifyit.modes.extract import (
 from verifyit.spec import McqExtraction, McqSpec
 from verifyit.supergpqa_extraction import SUPERGPQA_LETTERS, supergpqa_reference_answer
 
-ANSWER = re.compile(r"Answer\s*:\s*(?!Answer)\s*([A-Za-z0-9])(?![A-Za-z0-9])\s*", re.IGNORECASE)
+ANSWER = re.compile(
+    r"^[ \t]*Answer\s*:\s*(?!Answer)\s*([A-Za-z0-9])(?![A-Za-z0-9])[ \t]*",
+    re.IGNORECASE | re.MULTILINE,
+)
 BOXED_LETTER = re.compile(r"\\boxed\{\s*([A-Za-z0-9])\s*\}")
 WRAPPERS = re.compile(r"[*`_()\[\]]")
 # lm-eval-harness `medmcqa_cot` (MIT, d6de81643928d653435c431bae19945d41d32520): the first match is the answer.
