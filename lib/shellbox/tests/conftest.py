@@ -5,6 +5,8 @@
 
 import hashlib
 import json
+import shutil
+import subprocess
 import sys
 from collections.abc import Callable
 from itertools import count
@@ -70,3 +72,27 @@ def oci_image(tmp_path: Path) -> Callable[[tuple[bytes, ...], dict[str, object]]
         return PreparedImage(layout, str(manifest["digest"]), RegistryImage("offline-fixture"))
 
     return build
+
+
+@pytest.fixture
+def umoci_unpack_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record every ``umoci unpack`` the Shellbox image path runs."""
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def counting_run(args, *rest, **kwargs):
+        if "unpack" in args and str(args[0]).endswith("umoci"):
+            calls.append(list(args))
+        return real_run(args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counting_run)
+    return calls
+
+
+@pytest.fixture
+def umoci_path() -> Path:
+    """The host's ``umoci``, skipping the test when the host has none."""
+    found = shutil.which("umoci")
+    if found is None:
+        pytest.skip("OCI preparation requires umoci; the Shellbox CI lane installs it")
+    return Path(found)

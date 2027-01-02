@@ -7,6 +7,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from dataclasses import replace
 from functools import partial
 
 from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
@@ -95,12 +96,27 @@ async def _prepare_machine(
         return None
     user = requirements.execution_user
 
-    async with asyncio.timeout(runtime.startup_timeout):
+    deadline = None
+    if runtime.startup_timeout is not None:
+        deadline = asyncio.get_running_loop().time() + runtime.startup_timeout
+    async with asyncio.timeout_at(deadline):
         spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities, resources=resources)
         environment = dict(os.environ) if host_environment is None else host_environment
         spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, environment)
 
-        machine = await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup))
+    # An admission-queue wait is not startup work: Shellbox starts the budget it
+    # gives the machine when the creation leaves the node's queue, so the machine is
+    # given what the preparation above left. A timed-out or cancelled creation is
+    # closed by its lease.
+    remaining = None if deadline is None else max(0.0, deadline - asyncio.get_running_loop().time())
+    spec = replace(spec, startup_timeout=remaining)
+    machine = await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup))
+
+    # Upload and setup get that budget again, measured from the machine's arrival:
+    # the machine start spent its copy of it behind the queue, and the queue wait
+    # must not take the time the setup needs.
+    setup_deadline = None if remaining is None else asyncio.get_running_loop().time() + remaining
+    async with asyncio.timeout_at(setup_deadline):
         for resource in resources:
             await machine.upload_resource(resource)
         for command in setup_commands(requirements, spec, timeout=runtime.startup_timeout):
