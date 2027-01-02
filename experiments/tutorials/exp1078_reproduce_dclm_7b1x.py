@@ -18,7 +18,7 @@ from experiments.datasets.dclm import DCLM_MIXTURE_WEIGHTS, dclm_datasets
 from experiments.datasets.paloma import paloma_datasets
 from experiments.datasets.uncheatable import uncheatable_datasets
 from experiments.evals.task_configs import CORE_TASKS
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 SEQ_LEN = 2048
 BATCH_SIZE = 2048

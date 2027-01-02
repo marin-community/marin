@@ -14,7 +14,7 @@ from haliax.util import is_named_array
 from levanter.grad_accum import accumulate_microbatch, average_microbatches, weighted_microbatch
 from levanter.gradients import CustomGradientAccumulation
 from levanter.pipeline import reshape_array_into_microbatches
-from levanter.utils.jax_utils import zeros_like_tree
+from levanter.utils.named_sharding import zeros_like_tree
 from levanter.utils.types import LossValueAndGrad
 
 Args = ParamSpec("Args")

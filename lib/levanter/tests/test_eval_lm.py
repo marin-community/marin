@@ -43,6 +43,8 @@ def test_eval_lm(local_gpt2_tokenizer_path):
             config = eval_lm.EvalLmConfig(
                 data=data_config,
                 model=model_config,
+                max_eval_length=model_config.max_seq_len,
+                log_top2_gap=True,
                 trainer=eval_lm.TrainerConfig(
                     per_device_eval_parallelism=len(jax.devices()),
                     max_eval_batches=1,
