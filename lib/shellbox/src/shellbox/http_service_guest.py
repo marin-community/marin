@@ -3,12 +3,14 @@
 
 """Standard-library loopback HTTP listener carried by one foreground process."""
 
+# The embedded Daytona bridge and its guest code support Python 3.6+.
 import base64
 import json
 import sys
 import threading
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import ThreadingMixIn
 
 MAX_BODY = 4 * 1024 * 1024
 MAX_PENDING = 16
@@ -23,7 +25,7 @@ class Pending:
         self.response = None
 
 
-class Server(ThreadingHTTPServer):
+class Server(ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
     def __init__(self, port, request_timeout=REQUEST_TIMEOUT):
@@ -136,7 +138,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def receive_responses(server):
     try:
-        while frame := sys.stdin.buffer.readline(WIRE_LIMIT + 1):
+        while True:
+            frame = sys.stdin.buffer.readline(WIRE_LIMIT + 1)
+            if not frame:
+                break
             if len(frame) > WIRE_LIMIT or not frame.endswith(b"\n"):
                 raise ValueError("Invalid HTTP response frame")
             response = json.loads(frame)

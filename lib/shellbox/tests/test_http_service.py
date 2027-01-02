@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import ast
 import asyncio
 import json
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 import httpx
 import pytest
 import shellbox.http_service as http_service
+import shellbox.http_service_guest as http_service_guest
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, HttpServiceEnded, forward_http_posts, serve_http
@@ -75,6 +77,11 @@ def available_port() -> int:
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         return listener.getsockname()[1]
+
+
+def test_http_relay_compiles_on_python_36_guests():
+    path = Path(http_service_guest.__file__)
+    ast.parse(path.read_bytes(), filename=str(path), feature_version=(3, 6))
 
 
 def test_http_capability_serves_concurrent_requests_and_hides_provider_errors(caplog):
