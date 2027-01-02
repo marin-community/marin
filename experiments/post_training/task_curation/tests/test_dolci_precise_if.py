@@ -56,6 +56,15 @@ def test_converter_keeps_sft_reply_out_of_solver_and_judge_context(precise_if_ta
     assert identity["identity"] == task.labels["judge_identity"]
 
 
+def released_judge_task(task):
+    """Rebuild the released MEDIUM contract from its retained fixture."""
+    # Its source is 645f5781a5 and retained release 3705ff47972eef44df33e4c160e7329b72af6021.
+    table = json.loads((Path(__file__).parent / "fixtures/dolci_precise_if_judge.json").read_text())
+    table["model"] = SUBSTITUTE_MODEL
+    mode = table.pop("mode")
+    return task.model_copy(update={"grader": VerifyitGrader(mode=mode, parameters=table)})
+
+
 @pytest.mark.parametrize(
     "status,reply,expected",
     [
@@ -65,13 +74,10 @@ def test_converter_keeps_sft_reply_out_of_solver_and_judge_context(precise_if_ta
         (401, "unauthorized", (Outcome.INFRA_ERROR, None)),
     ],
 )
-def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(precise_if_task, status, reply, expected):
-    # The released MEDIUM contract predates candidate_steps and sampling. Its
-    # source is 645f5781a5 and retained release 3705ff47972eef44df33e4c160e7329b72af6021.
-    table = json.loads((Path(__file__).parent / "fixtures/dolci_precise_if_judge.json").read_text())
-    table["model"] = SUBSTITUTE_MODEL
-    mode = table.pop("mode")
-    released = precise_if_task.model_copy(update={"grader": VerifyitGrader(mode=mode, parameters=table)})
+def test_qualified_contract_changes_only_the_budget_and_keeps_fail_closed_results(
+    precise_if_task, status, reply, expected
+):
+    released = released_judge_task(precise_if_task)
     requests = []
 
     def respond(request):
@@ -102,13 +108,42 @@ def test_port_preserves_released_judge_wire_contract_and_fail_closed_results(pre
         result = grade_remote_judge_answer(task, attempt, connection)
         assert (result.status, result.reward) == expected
     assert len(requests) == 2
-    assert requests[0] == requests[1]
+    assert [request["max_completion_tokens"] for request in requests] == [2048, 8192]
+    assert requests[0] | {"max_completion_tokens": 8192} == requests[1]
     assert requests[1]["model"] == SUBSTITUTE_MODEL
-    assert requests[1]["temperature"] == 0.7 and requests[1]["max_completion_tokens"] == 2048
+    assert requests[1]["temperature"] == 0.7
     assert requests[1]["chat_template_kwargs"] == {"thinking_mode": "adaptive"}
     prompt = requests[1]["messages"][-1]["content"]
     assert PROMPT in prompt and "CANDIDATE_ONLY" in prompt
     assert SFT_REPLY not in prompt and "PRIVATE_REASONING" not in prompt
+
+
+def test_truncated_hidden_reasoning_recovers_at_the_declared_retry_budget(precise_if_task, review_server):
+    # GLM cannot disable reasoning, so the released 2,048-token call can end on
+    # finish_reason=length with no visible text. The qualified contract declares
+    # one 16,384-token retry and recovers the verdict from it.
+    released = released_judge_task(precise_if_task)
+    attempt = GradingAttempt(
+        ConversationTrace(
+            events=(
+                *precise_if_task.context.events,
+                TextMessage(role="assistant", content="CANDIDATE_ONLY"),
+            )
+        )
+    )
+    connection = JudgeConnection(f"http://127.0.0.1:{review_server.server_port}/v1", "fixture")
+
+    review_server.judge_replies = [JudgeReply("", "length")]
+    released_result = grade_remote_judge_answer(released, attempt, connection)
+    assert (released_result.status, released_result.reward) == (Outcome.INFRA_ERROR, None)
+    assert [request["max_completion_tokens"] for request in review_server.requests] == [2048]
+
+    review_server.requests.clear()
+    review_server.judge_replies = [JudgeReply("", "length"), JudgeReply("SCORE: 1")]
+    result = grade_remote_judge_answer(precise_if_task, attempt, connection)
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
+    assert [request["max_completion_tokens"] for request in review_server.requests] == [8192, 16384]
+    assert [entry["finish_reason"] for entry in result.detail["criteria"][0]["attempts"]] == ["length", "stop"]
 
 
 def test_matching_sft_reply_still_requires_a_judge_verdict(precise_if_task, review_server):

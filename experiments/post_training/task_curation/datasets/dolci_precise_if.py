@@ -6,8 +6,9 @@
 The SFT export supplies no native scorer or executable constraint metadata. The
 prompt-only MEDIUM contract was introduced in 645f5781a5. Its MiniMax model was
 unavailable during qualification, so this version substitutes GLM while
-preserving the rubric, candidate processing, sampling and request limits.
-Scores need an agreement check before comparison with the original judge.
+preserving the rubric, candidate processing and sampling. The completion budget
+is larger because GLM cannot disable its reasoning. Scores need an agreement
+check before comparison with the original judge.
 """
 
 import json
@@ -29,7 +30,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 DATASET_NAME = "Dolci-Think-SFT-Clean-v2"
 REPO = f"allenai/{DATASET_NAME}"
 REVISION = "b83abf4073b66569ba788ba25f4a092f9ad2a116"
-VERSION = "dolci-precise-if-together-glm-2026.12.12.1"
+VERSION = "dolci-precise-if-together-glm-2026.12.19.1"
 NATIVE_SUBSET = "Dolci Think Precise IF"
 ORIGINAL_JUDGE_MODEL = "MiniMaxAI/MiniMax-M3-MXFP8"
 JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
@@ -48,6 +49,7 @@ _SOURCE_INFO = SourceInfo(
     family="instruction-following",
     notes=(
         f"Prompt-only MEDIUM judge: Together {JUDGE_MODEL} substitutes for {ORIGINAL_JUDGE_MODEL}. "
+        "The completion budget is larger because GLM cannot disable reasoning. "
         "SFT replies remain private provenance. Original-judge comparisons require an agreement check."
     ),
 )
@@ -68,7 +70,8 @@ def reply_judge_spec() -> JudgeSpec:
         model=JUDGE_MODEL,
         exact_gate=False,
         sampling=JudgeSamplingParams(temperature=0.7),
-        max_completion_tokens=2048,
+        max_completion_tokens=8192,
+        incomplete_retry_tokens=16384,
         chat_template_kwargs={"thinking_mode": "adaptive"},
         request_timeout=300,
         transport_attempts=6,
