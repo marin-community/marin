@@ -166,6 +166,44 @@ TRANSPORT_ERROR_CLASSES = frozenset(
         "WriteTimeout",
     }
 )
+PROVIDER_REJECTION_CLASSES = frozenset(
+    {
+        "APIError",
+        "APIConnectionError",
+        "APIResponseValidationError",
+        "APIStatusError",
+        "APITimeoutError",
+        "AuthenticationError",
+        "BadRequestError",
+        "ConflictError",
+        "InternalServerError",
+        "ModelResponseError",
+        "NotFoundError",
+        "PermissionDeniedError",
+        "RateLimitError",
+        "UnprocessableEntityError",
+    }
+)
+
+
+def provider_transport_failure(failure: Mapping[str, Any] | None) -> bool:
+    """Whether a stored failure identity names a provider/transport rejection or timeout."""
+    if not failure:
+        return False
+    exception_type = failure.get("exception_type") or failure.get("error_type")
+    if exception_type in TRANSPORT_ERROR_CLASSES or exception_type in PROVIDER_REJECTION_CLASSES:
+        return True
+    status = failure.get("provider_status_code")
+    if status is None:
+        status = failure.get("status_code")
+    operation = failure.get("operation")
+    return (
+        isinstance(status, int)
+        and 400 <= status <= 599
+        and (operation in (None, "model") or exception_type in PROVIDER_REJECTION_CLASSES)
+    )
+
+
 # Metric the shard protocol declares; the separate grading pass fills the parquet's grade column.
 SHARD_METRIC = "score"
 # The rollout table's columns, in the plan's order.
@@ -741,8 +779,8 @@ def rollout_row(
     failure = raw.get("failure") or {}
     metrics = raw.get("rollout_metrics") or {}
     outcome = attempt.get("outcome")
-    exception_type = failure.get("exception_type")
-    if exception_type in TRANSPORT_ERROR_CLASSES:
+    exception_type = failure.get("exception_type") or failure.get("error_type")
+    if provider_transport_failure(failure):
         outcome = Outcome.INFRA_ERROR.value
     # Retryable and invalid attempts record why they failed; a finished rollout has no error class.
     unfinished = outcome in RETRYABLE_OUTCOMES or outcome == Outcome.INVALID_TASK.value

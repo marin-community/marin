@@ -2565,21 +2565,83 @@ def convert_score_file_episode_row(row: RawRow, context: ConversionContext):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "score"), [(400, 1.0), (413, 0.0), (422, 1.0)])
-async def test_an_episode_whose_later_request_is_rejected_ends_and_is_graded(tmp_path, run_config, status, score):
+@pytest.mark.parametrize("status", [400, 413, 422, 500])
+async def test_an_episode_whose_later_request_is_rejected_is_infra_and_retryable(tmp_path, run_config, status):
     corpus = publish_episodes(tmp_path, ("episode/rejected",), ShellAgent(), convert=convert_score_file_episode_row)
     calls = []
-    model, provider_error = rejecting_model(1, status, f"echo {score:g} > {SCORE_PATH}", calls)
-    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
-    output = str(tmp_path / "results")
-    await run_evaluation((corpus,), output, config, model, factory=ShellSimMachineFactory(), **SHELL_EPISODE_ARGUMENTS)
+    rejecting, provider_error = rejecting_model(1, status, f"echo 0.7 > {SCORE_PATH}", calls)
+    succeeding, _ = rejecting_model(99, status, f"echo 1 > {SCORE_PATH}", calls)
+    state = {"reject": True}
 
-    assert calls == [0, 1]
+    async def model(request):
+        return await (rejecting if state["reject"] else succeeding)(request)
+
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    arguments = {"factory": ShellSimMachineFactory(), **SHELL_EPISODE_ARGUMENTS}
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+
     reader = ReadView(output)
-    (finished,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    result = json.loads(reader.read_blob(finished["result_blob"]))
-    assert (finished["outcome"], result["grade"]["reward"]) == ("graded", score)
-    assert result["failure_evidence"] == {"provider_error": provider_error}
+    (failed,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    raw = json.loads(reader.read_blob(failed["result_blob"]))
+    assert failed["outcome"] == "infra_error"
+    assert raw["grade"]["reward"] is None
+    assert raw["grade"]["status"] == "infra_error"
+    assert raw["failure_evidence"] == {"provider_error": provider_error}
+    (sample_row,) = list(reader.iter_rows(ARCHIVE_SAMPLES_TABLE))
+    sample = sample_from_archive_row(sample_row)
+    assert sample.grading.score is None
+    assert sample.metrics == {}
+
+    state["reject"] = False
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in finished] == ["infra_error", "graded"]
+    final = json.loads(ReadView(output).read_blob(finished[-1]["result_blob"]))
+    assert final["grade"]["reward"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_model_timeout_after_a_response_is_infra_and_retryable(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/timeout",), ShellAgent(), convert=convert_score_file_episode_row)
+    succeeding, _ = rejecting_model(99, 400, f"echo 1 > {SCORE_PATH}")
+    state = {"timeout": True}
+
+    async def model(request):
+        if not state["timeout"]:
+            return await succeeding(request)
+        observations = sum(message["role"] == "tool" for message in request.messages)
+        if observations == 0:
+            arguments = json.dumps({"command": f"echo 0.7 > {SCORE_PATH}"})
+            call = {"id": "write", "type": "function", "function": {"name": "shell", "arguments": arguments}}
+            message = {"role": "assistant", "content": "", "tool_calls": [call]}
+            return ModelTurn(message, (), (), None, "tool_calls", usage=TokenUsage(5, 2))
+        raise TimeoutError("model turn deadline expired")
+
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    arguments = {"factory": ShellSimMachineFactory(), **SHELL_EPISODE_ARGUMENTS}
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+
+    reader = ReadView(output)
+    (failed,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    raw = json.loads(reader.read_blob(failed["result_blob"]))
+    assert failed["outcome"] == "infra_error"
+    assert raw["grade"]["reward"] is None
+    (sample_row,) = list(reader.iter_rows(ARCHIVE_SAMPLES_TABLE))
+    sample = sample_from_archive_row(sample_row)
+    assert sample.grading.score is None
+    assert sample.metrics == {}
+
+    state["timeout"] = False
+    await run_evaluation((corpus,), output, config, model, **arguments)
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in finished] == ["infra_error", "graded"]
+    final = json.loads(ReadView(output).read_blob(finished[-1]["result_blob"]))
+    assert final["grade"]["reward"] == 1.0
 
 
 @pytest.mark.asyncio
@@ -2673,7 +2735,6 @@ class StuckGraderFactory(ShellSimMachineFactory):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rejected", [False, True], ids=["answered", "rejected-after-an-answer"])
 @pytest.mark.parametrize(
     ("failure", "outcomes", "grading_failures"),
     [
@@ -2684,7 +2745,7 @@ class StuckGraderFactory(ShellSimMachineFactory):
     ],
 )
 async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(
-    tmp_path, run_config, failure, outcomes, grading_failures, rejected
+    tmp_path, run_config, failure, outcomes, grading_failures
 ):
     corpus = publish_episodes(
         tmp_path, ("episode/solve",), ShellAgent(), convert=convert_machine_graded_episode_row, verifier_timeout=0.5
@@ -2693,14 +2754,13 @@ async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(
     async def answer(request):
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    model = rejecting_model(1, 400)[0] if rejected else answer
     config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
     arguments = {"factory": StuckGraderFactory(failure), **SHELL_EPISODE_ARGUMENTS}
     output = str(tmp_path / "results")
     if failure in ("machine-lost", "setup-timeout"):
         with pytest.raises(EvaluationInfrastructureError):
-            await run_evaluation((corpus,), output, config, model, **arguments)
-    await run_evaluation((corpus,), output, config, model, **arguments)
+            await run_evaluation((corpus,), output, config, answer, **arguments)
+    await run_evaluation((corpus,), output, config, answer, **arguments)
 
     reader = ReadView(output)
     finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
@@ -2708,6 +2768,25 @@ async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(
     grades = [json.loads(reader.read_blob(row["result_blob"]))["grade"] for row in finished]
     assert grades[-1]["reward"] == (1.0 if failure in ("machine-lost", "setup-timeout") else 0.0)
     assert [grade["failure"] for grade in grades] == grading_failures
+
+
+@pytest.mark.asyncio
+async def test_a_provider_rejection_ignores_a_verifier_timeout(tmp_path, run_config):
+    corpus = publish_episodes(
+        tmp_path, ("episode/solve",), ShellAgent(), convert=convert_machine_graded_episode_row, verifier_timeout=0.5
+    )
+    model, _ = rejecting_model(1, 400)
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
+    arguments = {"factory": StuckGraderFactory("hang"), **SHELL_EPISODE_ARGUMENTS}
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+
+    reader = ReadView(output)
+    (failed,) = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    raw = json.loads(reader.read_blob(failed["result_blob"]))
+    assert failed["outcome"] == "infra_error"
+    assert raw["grade"]["reward"] is None
 
 
 @pytest.mark.asyncio

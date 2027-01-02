@@ -411,6 +411,27 @@ def test_packed_grades_require_a_terminal_evaluation(
     assert evidence["grade"]["reward"] == archived_reward
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"exception_type": "BadRequestError", "operation": "model", "provider_status_code": 400},
+        {"exception_type": "APIStatusError", "operation": "model", "provider_status_code": 500},
+        {"exception_type": "TimeoutError", "operation": "model"},
+    ],
+    ids=["http-400", "http-500", "timeout"],
+)
+def test_packed_provider_transport_failures_are_infra_and_ungraded(failure):
+    attempt = {"outcome": "graded", "task_id": "fixture:a", "completion_tokens": 340}
+    evidence = {"grade": {"reward": 0.35}, "failure": failure}
+    fixture = shard("s3://bucket/pool.parquet", ("fixture:a",))
+
+    row = shards.rollout_row(attempt, evidence, pool_row("fixture:a"), shard=fixture, run_id="run")
+
+    assert row["outcome"] == "infra_error"
+    assert row["grade"] is None
+    assert row["error_class"] == failure["exception_type"]
+
+
 def test_a_rollout_row_measures_the_attempt(tmp_path):
     attempt = {
         "task_id": "fixture:a",

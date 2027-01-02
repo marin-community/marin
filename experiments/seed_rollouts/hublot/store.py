@@ -795,6 +795,8 @@ def parse_grader_evidence(
     header grade, surfacing regrade metadata and superseded original verdicts explicitly.
     """
     rollout_grade = meta.get("grade")
+    if meta.get("outcome") in ("infra_error", "unavailable"):
+        rollout_grade = None
     rollout_pass = _grade_pass_status(rollout_grade, meta.get("outcome"), meta.get("error_class"))
 
     if release := meta.get("grade_overlay_release"):
@@ -2037,6 +2039,10 @@ class SeedRolloutStore:
                               OR (child.shard_revision = p.manifest_version
                                   AND p.manifest_version > 0 AND COALESCE(cs.in_manifest, 0) = 0)
                           )
+                          AND (
+                              correction.release IS NOT NULL
+                              OR COALESCE(child.outcome, '') NOT IN ('infra_error', 'unavailable')
+                          )
                           AND typeof(CASE WHEN correction.release IS NULL THEN child.grade
                                           ELSE correction.canonical_grade END) IN ('integer', 'real')
                         ORDER BY child.shard_revision DESC, COALESCE(cf.mtime, 0.0) DESC,
@@ -2060,7 +2066,11 @@ class SeedRolloutStore:
                 r.pool_task_key, r.teacher, r.mode, r.task_id, r.source, r.harness,
                 r.shard_id, r.row_index, r.parquet_path, r.stop_reason,
                 CASE WHEN o.release IS NULL THEN r.outcome ELSE o.canonical_outcome END,
-                CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END,
+                CASE
+                    WHEN o.release IS NOT NULL THEN o.canonical_grade
+                    WHEN r.outcome IN ('infra_error', 'unavailable') THEN NULL
+                    ELSE r.grade
+                END,
                 CASE WHEN o.release IS NULL THEN r.error_class ELSE o.canonical_error_class END,
                 r.prompt_tokens, r.completion_tokens, r.turns, r.wall_seconds, r.teacher_repo,
                 r.teacher_revision, r.teacher_license, r.task_license, r.sandbox_org,
@@ -2071,7 +2081,11 @@ class SeedRolloutStore:
             -- Filter after canonical selection so older grades cannot reappear.
             LEFT JOIN infra_only_packs failures ON failures.parquet_path = r.parquet_path
             WHERE failures.parquet_path IS NULL
-               OR (CASE WHEN o.release IS NULL THEN r.grade ELSE o.canonical_grade END) IS NOT NULL
+               OR (CASE
+                       WHEN o.release IS NOT NULL THEN o.canonical_grade
+                       WHEN r.outcome IN ('infra_error', 'unavailable') THEN NULL
+                       ELSE r.grade
+                   END) IS NOT NULL
             """
         )
 
@@ -3128,6 +3142,7 @@ class SeedRolloutStore:
                     SELECT source, teacher, pool_task_key, AVG(grade) AS task_grade
                     FROM rollouts
                     WHERE grade IS NOT NULL
+                      AND COALESCE(outcome, '') NOT IN ('infra_error', 'unavailable')
                     GROUP BY source, teacher, pool_task_key
                 )
                 SELECT source,
