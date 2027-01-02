@@ -13,6 +13,7 @@ from functools import partial
 import httpx
 from pydantic import TypeAdapter
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
+from verifyit.modes.grade_judge import ScoreRetryFormat
 
 from taskforge.effects.context import Context
 from taskforge.llm.policy import LLMPolicy
@@ -61,7 +62,11 @@ class JudgeEngine:
                 }
             )
             event = InferenceRequest(
-                messages, (), sampling, sample=sample, response_format=payload.get("response_format"),
+                messages,
+                (),
+                sampling,
+                sample=sample,
+                response_format=payload.get("response_format"),
             )
             sample += 1
             async with self.ctx.scope("judge"):
@@ -121,12 +126,18 @@ class JudgeEngine:
             except Exception as error:
                 raise _EffectFailure(error) from error
 
+        retry_format = connection.score_retry_format
+        if (
+            connection.default_model == "zai-org/GLM-5.3-Flash"
+            and httpx.URL(self.hosted_base_url).host == "api.together.ai"
+        ):
+            retry_format = ScoreRetryFormat.BINARY_JSON
         spec = spec.model_copy(
             update={
                 "judge_connection": replace(
                     connection,
-                    base_url=self.hosted_base_url or connection.base_url,
                     transport=httpx.MockTransport(transport),
+                    score_retry_format=retry_format,
                 )
             }
         )

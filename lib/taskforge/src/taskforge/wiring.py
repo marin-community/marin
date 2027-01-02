@@ -117,7 +117,8 @@ def install(ctx: Context, resources: Resources) -> None:
             engine=JudgeEngine(grading.engine, ctx, judge, resources.hosted_judge_url),
             fresh_engine=(
                 JudgeEngine(grading.fresh_engine, ctx, judge, resources.hosted_judge_url)
-                if grading.fresh_engine else None
+                if grading.fresh_engine
+                else None
             ),
         )
     ctx.observe(Resolved, cleanup_notes)
@@ -169,7 +170,9 @@ def build_resources(
     command_timeout = policy.setting("solver.command_timeout", float)
     base_engine = rollout_engine(machines, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
-    execution = digest((settings, command_timeout, hosted_judge_url) if hosted_judge_url else (settings, command_timeout))
+    execution = digest(
+        (settings, command_timeout, hosted_judge_url) if hosted_judge_url else (settings, command_timeout)
+    )
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
     sampling = policy_sampling(policy)
     inference = {

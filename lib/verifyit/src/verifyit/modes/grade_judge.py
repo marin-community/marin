@@ -33,6 +33,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal, TypedDict, TypeVar, cast
 
@@ -130,20 +131,16 @@ _LABEL_SCAN_JSON = "json"
 _LABEL_SCAN_PATTERN = "pattern"
 
 SCORE_PATTERN = re.compile(r"score\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
-BINARY_SCORE_FORMAT = {
-    "type": "json_schema",
-    "json_schema": {
-        "name": "criterion_score",
-        "schema": {
-            "type": "object",
-            "properties": {"score": {"type": "integer", "enum": [0, 1]}},
-            "required": ["score"],
-            "additionalProperties": False,
-        },
-    },
-}
+BINARY_SCORES = (0.0, 1.0)
 
 logger = logging.getLogger(__name__)
+
+
+class ScoreRetryFormat(StrEnum):
+    """Endpoint protocol to use after an invalid score response."""
+
+    TEXT = "text"
+    BINARY_JSON = "binary_json"
 
 
 @dataclass(frozen=True)
@@ -161,6 +158,7 @@ class JudgeConnection:
     """Allowlisted judge request overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
     transport: Any = field(default=None, kw_only=True, repr=False, compare=False)
     """Optional in-process HTTP transport; runtime-only, like the endpoint credentials."""
+    score_retry_format: ScoreRetryFormat = field(default=ScoreRetryFormat.TEXT, kw_only=True)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "extra_body", validate_judge_extra_body(self.extra_body))
@@ -181,6 +179,7 @@ class _JudgeClient:
 
     api: openai.OpenAI
     extra_body: dict[str, Any]
+    score_retry_format: ScoreRetryFormat
 
 
 @dataclass(frozen=True)
@@ -889,7 +888,9 @@ def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[_Judge
         max_retries=0,
         http_client=http_client,
     )
-    return _JudgeClient(client, connection.extra_body if connection else env_extra_body()), model
+    extra_body = connection.extra_body if connection else env_extra_body()
+    score_retry_format = connection.score_retry_format if connection else ScoreRetryFormat.TEXT
+    return _JudgeClient(client, extra_body, score_retry_format), model
 
 
 def _question(spec: JudgeSpec) -> str:
@@ -918,7 +919,7 @@ def _judge_checklist(
             context=context_block, question=_question(spec), candidate=candidate.strip(), criterion=criterion.strip()
         )
         try:
-            result = _ask(spec, client, model, prompt, allowed_scores=(0.0, 1.0))
+            result = _ask(spec, client, model, prompt, allowed_scores=BINARY_SCORES)
         except GradingInfraError as error:
             raise GradingInfraError(
                 str(error), model=model, criteria=[*results, {"criterion": criterion, **error.detail}]
@@ -968,14 +969,27 @@ def _ask(
                 return _ScoreResult(score, f"SCORE: {score:g}" if structured else reply, tuple(attempts))
             logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
             if (
-                allowed_scores == (0.0, 1.0) and model == "zai-org/GLM-5.3-Flash"
-                and client.api.base_url.host == "api.together.ai" and not spec.response_format
+                allowed_scores == BINARY_SCORES
+                and client.score_retry_format is ScoreRetryFormat.BINARY_JSON
+                and not spec.response_format
             ):
-                request_spec = replace(spec, response_format=BINARY_SCORE_FORMAT)
-                structured = True
-                retry_prompt = (
-                    f"{prompt}\n\nApply the same rubric. Put the final binary score in the JSON score field."
+                request_spec = replace(
+                    spec,
+                    response_format={
+                        "type": "json_schema",
+                        "json_schema": {
+                            "name": "criterion_score",
+                            "schema": {
+                                "type": "object",
+                                "properties": {"score": {"type": "integer", "enum": list(map(int, BINARY_SCORES))}},
+                                "required": ["score"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
                 )
+                structured = True
+                retry_prompt = f"{prompt}\n\nApply the same rubric. Put the final binary score in the JSON score field."
             else:
                 score_lines = "\n".join(f"SCORE: {value:g}" for value in allowed_scores)
                 retry_prompt = (
@@ -996,7 +1010,7 @@ def _binary_json_score(reply: str) -> float | None:
     if not isinstance(result, dict) or result.keys() != {"score"}:
         return None
     score = result["score"]
-    return float(score) if type(score) is int and score in (0, 1) else None
+    return float(score) if type(score) is int and score in BINARY_SCORES else None
 
 
 def _attempt_detail(attempts: tuple[_CompletionAttempt, ...] | list[_CompletionAttempt]) -> dict[str, object]:

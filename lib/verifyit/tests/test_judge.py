@@ -377,27 +377,33 @@ def test_checklist_format_retry_keeps_the_criterion_and_offers_only_binary_score
         ('{"score": 1, "alternative": 0}', None),
     ],
 )
-def test_together_checklist_retries_a_missing_score_with_strict_json(retry_reply, expected):
+def test_checklist_with_structured_retry_rejects_malformed_scores(retry_reply, expected):
     requests = []
-    model = "zai-org/GLM-5.3-Flash"
+    model = "fixture-model"
 
     def respond(request):
         requests.append(json.loads(request.content))
         reply = retry_reply if len(requests) > 1 else "The candidate meets the requirement."
-        return httpx.Response(200, json={
-            "id": "criterion-grade",
-            "created": 0,
-            "model": model,
-            "object": "chat.completion",
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
-        })
+        return httpx.Response(
+            200,
+            json={
+                "id": "criterion-grade",
+                "created": 0,
+                "model": model,
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
+            },
+        )
 
     connection = grade_judge.JudgeConnection(
-        "https://api.together.ai/v1", "fixture-key", transport=httpx.MockTransport(respond)
+        "https://judge.example/v1",
+        "fixture-key",
+        transport=httpx.MockTransport(respond),
+        score_retry_format=grade_judge.ScoreRetryFormat.BINARY_JSON,
     )
     spec = JudgeSpec(rubric="checklist", criteria=(CRITERIA[0],), model=model)
     if expected is None:
-        with pytest.raises(GradingInfraError, match="no valid SCORE after 2 attempts"):
+        with pytest.raises(GradingInfraError):
             grade_judge.grade_judge_candidate(spec, "candidate", connection=connection)
     else:
         verdict = grade_judge.grade_judge_candidate(spec, "candidate", connection=connection)

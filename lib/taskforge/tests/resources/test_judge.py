@@ -32,14 +32,22 @@ from taskforge.wiring import install
 async def test_together_binary_schema_is_forwarded_through_the_host_judge() -> None:
     ctx = Context(log=EventLog())
     client = FakeInference((Completion("SCORE: 1\nThe candidate is correct."), Completion('{"score":1}')))
-    task = arithmetic_task(grader=verifyit_package(JudgeSpec(
-        rubric="checklist", criteria=("Correct arithmetic",), exact_gate=False,
-    )).grader)
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(
+                rubric="checklist",
+                criteria=("Correct arithmetic",),
+                exact_gate=False,
+            )
+        ).grader
+    )
     machines = ShellboxContext()
     policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": "zai-org/GLM-5.3-Flash"})
     spec = lower(task, lowering_settings(policy), machines)
     engine = JudgeEngine(
-        rollout_engine(machines, command_timeout=None), ctx, client,
+        rollout_engine(machines, command_timeout=None),
+        ctx,
+        client,
         hosted_base_url="https://api.together.ai/v1",
     )
 
