@@ -176,6 +176,10 @@ class PolicyMegatronConfig(Section):
     optimizer_config_kwargs: OptimizerConfigKwargs = Field(default_factory=OptimizerConfigKwargs)
     transformer_config_kwargs: OpenMap = unset_field()
     empty_cuda_cache: bool = field(True)
+    trim_pinned_host_cache_after_update: bool = field(False)
+    "Release idle CUDA pinned host allocations after each policy update."
+    offload_master_weights_during_backward: bool = field(False)
+    "Store MuonH's independent FP32 master weights on the host during forward and backward."
     logprob_chunk_size: int = field(1024)
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = field("fully_reshardable")
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
@@ -254,6 +258,10 @@ class RefMegatronConfig(Section):
     torch_profiler_config: RefTorchProfilerConfig = unset_field()
     optimizer_config_kwargs: RefOptimizerConfigKwargs = unset_field()
     empty_cuda_cache: bool = unset_field()
+    trim_pinned_host_cache_after_update: bool = unset_field()
+    "Release idle CUDA pinned host allocations after each policy update."
+    offload_master_weights_during_backward: bool = unset_field()
+    "Store MuonH's independent FP32 master weights on the host during forward and backward."
     optimizer_checkpoint_sharding_type: Literal["fully_reshardable", "dp_reshardable"] = unset_field()
     """dp_reshardable avoids a CPU optimizer gather when the checkpoint keeps the same tensor/pipeline/context/expert
     geometry. Loading reads the format from the checkpoint."""

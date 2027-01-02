@@ -20,6 +20,29 @@ from skyrl_train.trainer import RayPPOTrainer
 from skyrl_train.utils.trainer_utils import ResumeMode
 
 
+def test_shared_s3_retention_only_runs_on_driver(monkeypatch):
+    checkpoint_root = "s3://test-bucket/checkpoints"
+    trainer = RayPPOTrainer.__new__(RayPPOTrainer)
+    trainer.cfg = OmegaConf.create({"trainer": {"ckpt_path": checkpoint_root, "max_ckpts_to_keep": 2}})
+    monkeypatch.setattr("skyrl_train.trainer.protected_hf_export_steps", lambda _: {1})
+    monkeypatch.setattr("skyrl_train.trainer.best_checkpoint_step", lambda _: None)
+
+    def unexpected_worker_cleanup(*args, **kwargs):
+        pytest.fail("Shared checkpoint retention started a policy-node worker")
+
+    calls = []
+
+    def cleanup(root, count, protected, *, latest_step):
+        calls.append((root, count, protected, latest_step))
+
+    monkeypatch.setattr("skyrl_train.trainer.run_on_each_node", unexpected_worker_cleanup)
+    monkeypatch.setattr("skyrl_train.trainer.cleanup_old_checkpoints", cleanup)
+    trainer._node_ids = ["policy-node"]
+    trainer._cleanup_old_checkpoints(3)
+
+    assert calls == [(checkpoint_root, 2, {1}, 3)]
+
+
 def test_rolling_cleanup_keeps_best_periodic_and_recent_checkpoints(tmp_path, monkeypatch):
     for step in range(1, 7):
         checkpoint = tmp_path / f"global_step_{step}"
