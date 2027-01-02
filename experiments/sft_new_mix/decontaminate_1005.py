@@ -24,7 +24,6 @@ from dataclasses import asdict, dataclass, replace
 import numpy as np
 import pyarrow.parquet as pq
 from fray.types import ResourceConfig
-from haliax import Axis
 from levanter.data.text.datasets import PackedTokenDataset
 from levanter.store.cache import CacheLedger, TreeCache, consolidate_shard_cache_ledgers, write_levanter_cache
 from levanter.store.tree_store import TreeStore
@@ -173,9 +172,7 @@ def decontaminate_step(name: str, store: SftStore, shards: Mapping[str, frozense
 
 def _packed_sequences(cache_path: str, max_length: int) -> int:
     cache = TreeCache.load(prefix_join(cache_path, SPLIT), TOKEN_EXEMPLAR)
-    packed = PackedTokenDataset(
-        cache, Axis("position", max_length), max_segments_per_example=max_length, slice_strategy="left"
-    )
+    packed = PackedTokenDataset(cache, max_length, max_segments_per_example=max_length, slice_strategy="left")
     return len(packed.as_sync_dataset())
 
 
