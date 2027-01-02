@@ -38,12 +38,14 @@ from marin.datakit.download.mceval_asm import SOURCE_NAME as MCEVAL_ASM_SOURCE
 from marin.datakit.download.mceval_asm import mceval_asm_chat_normalize_steps
 from marin.datakit.download.mceval_instruct import SOURCE_NAME as MCEVAL_INSTRUCT_SOURCE
 from marin.datakit.download.mceval_instruct import mceval_instruct_chat_normalize_steps
+from marin.datakit.download.nemotron_finance_reasoning import nemotron_finance_reasoning_chat_normalize_steps
 from marin.datakit.download.nemotron_sft_v3 import nemotron_sft_v3_chat_normalize_steps
 from marin.datakit.download.nemotron_terminal import nemotron_terminal_chat_normalize_steps
 from marin.datakit.download.nemotron_v2 import nemotron_sft_chat_normalize_steps
 from marin.datakit.download.numinamath_tir import numinamath_tir_chat_normalize_steps
 from marin.datakit.download.numinamath_v1_5 import numinamath_v1_5_chat_normalize_steps
 from marin.datakit.download.open_swe_traces import OPEN_SWE_TRACES_PARTITIONS, open_swe_traces_chat_normalize_steps
+from marin.datakit.download.openmed_medical_reasoning import openmed_medical_reasoning_chat_normalize_steps
 from marin.datakit.download.openthoughts4_code import openthoughts4_code_chat_normalize_steps
 from marin.datakit.download.penfever_rollouts import penfever_rollouts_chat_normalize_steps
 from marin.datakit.download.rust_coder import SOURCE_NAME as RUST_CODER_SOURCE
@@ -57,6 +59,7 @@ from marin.datakit.download.swe_rebench_openhands import swe_rebench_openhands_c
 from marin.datakit.download.swe_zero_12m import swe_zero_12m_chat_normalize_steps
 from marin.datakit.download.synthetic1 import synthetic1_chat_normalize_steps
 from marin.datakit.download.synthetic_misconceptions import synthetic_misconceptions_chat_normalize_steps
+from marin.datakit.download.when2call import when2call_chat_normalize_steps
 from marin.datakit.normalize import normalize_step
 from marin.datakit.sources import all_sources
 from marin.execution.step_spec import StepSpec
@@ -211,6 +214,9 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
         ("swe-zero-12m", swe_zero_12m_chat_normalize_steps),
         ("synthetic-1", synthetic1_chat_normalize_steps),
         ("synthetic-misconceptions-conversations", synthetic_misconceptions_chat_normalize_steps),
+        ("nemotron-finance-reasoning", nemotron_finance_reasoning_chat_normalize_steps),
+        ("openmed-medical-reasoning", openmed_medical_reasoning_chat_normalize_steps),
+        ("when2call", when2call_chat_normalize_steps),
         (CODEFEEDBACK_INSTRUCTION_SOURCE, codefeedback_instruction_chat_normalize_steps),
         (CSHARP_CODE_REVIEW_SOURCE, csharp_code_review_chat_normalize_steps),
         (LING_CODER_SFT_SOURCE, ling_coder_sft_chat_normalize_steps),
@@ -265,6 +271,12 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
     )
     # 09-21-tokenizer count of the relay rows plus a four-bytes-per-token estimate for the Kimi traces.
     token_counts[CALIBFORGE_RELAY_SOURCE] = 0.32
+    # Marin-tokenizer rendered-chat sample of 20 rows projected to 63,056 records.
+    token_counts["nemotron-finance-reasoning"] = 0.155
+    # Dataset-card estimate: ~1.42B tokens over 604,249 records.
+    token_counts["openmed-medical-reasoning"] = 1.42
+    # Marin-tokenizer rendered-chat sample of 299 kept rows projected to 15,000 records.
+    token_counts["when2call"] = 0.0064
     # Language-gap SFT sources. Each count is the registered receipt's measured
     # training_tokens in billions; the counts precede any later mixture policy.
     token_counts[STRANDSET_RUST_SOURCE] = 0.0706
