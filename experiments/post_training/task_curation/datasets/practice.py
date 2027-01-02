@@ -13,7 +13,7 @@ The pinned repository holds 2,376 Harbor task packages nested under ``tasks/<env
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import FileReward, RewardFile, RewardFileFormat, ScriptGrader, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
@@ -42,6 +42,15 @@ NOTES = (
     "runs offline on python:3.12-slim with stdlib Python verifiers and shipped oracle solutions; "
     "the card declares MIT."
 )
+
+REWARD = FileReward(
+    files=(
+        RewardFile(path="/logs/verifier/reward.json", format=RewardFileFormat.JSON),
+        RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),
+    )
+)
+"""Practice's verifier also writes a boolean ``solved`` key in ``reward.json``; read the numeric
+``reward`` member as plain JSON and fall back to ``reward.txt``, as Harbor packages do."""
 
 RUBRIC = """
 Preserve the public instruction, workdir files and deterministic file-based verifier. The task's
@@ -79,10 +88,13 @@ def convert_practice_package(row: RawRow, context: ConversionContext) -> TaskSpe
     converted = convert_package_with_shared_bases(row, context)
     if isinstance(converted, ImportRejection):
         return converted
+    grader = converted.grader
+    assert isinstance(grader, ScriptGrader)
     return converted.model_copy(
         update={
             "tags": ("rlvr", "agentic", "multi-turn", "non-coding", "harbor", "license:mit"),
             "labels": {**converted.labels, "source_id": SOURCE_ID, "split": SUBSET},
+            "grader": grader.model_copy(update={"reward": REWARD}),
         }
     )
 

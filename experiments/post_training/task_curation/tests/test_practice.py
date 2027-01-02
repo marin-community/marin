@@ -6,6 +6,7 @@
 from collections.abc import Mapping
 
 from finestore.rl.licenses import LicenseCheckVerdict, LicenseClass, check_license
+from taskcompendium.models import RewardFileFormat
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts, practice
@@ -79,3 +80,6 @@ def test_practice_lowers_its_offline_python_slim_package_onto_a_shared_base(monk
     assert requirements.docker_build is None
     assert requirements.docker_image == f"python:3.12-slim@{DIGEST}"
     assert requirements.setup_commands[0] == f"sh {SETUP_ROOT}/{harbor_cohorts.OVERLAY_SCRIPT}"
+    reward_files = task.grader.reward.files
+    assert [file.path for file in reward_files] == ["/logs/verifier/reward.json", "/logs/verifier/reward.txt"]
+    assert [file.format for file in reward_files] == [RewardFileFormat.JSON, RewardFileFormat.NUMBER]
