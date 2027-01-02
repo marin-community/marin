@@ -499,8 +499,7 @@
         "concurrency": 16,
         "fallback_min_concurrency": 2,
         "max_starts_per_pass": 2,
-        "admission_kv_limit": 0.8,
-        "adaptive_admission": true
+        "admission_kv_limit": 0.8
       },
       {
         "name": "inkling-east",
@@ -511,8 +510,7 @@
         "concurrency": 16,
         "fallback_min_concurrency": 3,
         "max_starts_per_pass": 2,
-        "admission_kv_limit": 0.8,
-        "adaptive_admission": true
+        "admission_kv_limit": 0.8
       },
       {
         "name": "inkling-west",
