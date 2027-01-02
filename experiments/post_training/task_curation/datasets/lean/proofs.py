@@ -83,6 +83,8 @@ DECLARATION = re.compile(
 TARGET = re.compile(rf"(?:protected\s+)?(?P<keyword>theorem|lemma)\s+(?P<name>{TARGET_NAME.pattern})(?![\w'.!?])")
 """The target's declaration, with a name the grader accepts; any other name is not a target. ``protected``
 changes only how the name resolves, not what it is."""
+ALLOWED_GRADER_IMPORTS = frozenset({"Aesop"})
+"""Mathlib dependencies the grader image builds beside Mathlib; releases may import them directly."""
 PREFIX_DEFECT = re.compile(r"(?<![\w.'])(?:sorry|admit|axiom)(?![\w'])")
 SCOPE = re.compile(r"(?<![\w.'«])(?P<keyword>namespace|section|end|mutual)(?![\w'.!?»])(?:[ \t]+(?P<name>\S+))?")
 """A command that opens or closes a scope, with the name on its line; ``noncomputable section`` and the
@@ -174,7 +176,10 @@ def header_defect(prefix: str, header: FileHeader) -> ImportRejection | None:
         return source_defect("no_imports", "The reference check needs Lean, which only the prefix's imports bring")
     if not header.alone or LATE_IMPORT.search(without_comments(prefix[header.end :], keep_strings=False)):
         return source_defect("malformed_header", "Lean takes one module per import, all of them before any command")
-    if any(module != "Mathlib" and not module.startswith("Mathlib.") for module in header.imports):
+    if any(
+        module != "Mathlib" and not module.startswith("Mathlib.") and module not in ALLOWED_GRADER_IMPORTS
+        for module in header.imports
+    ):
         return source_defect("non_mathlib_import", "The grader image provides Mathlib only")
     return None
 
