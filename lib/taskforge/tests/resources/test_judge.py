@@ -29,6 +29,30 @@ from taskforge.resources.judge import JudgeEngine
 from taskforge.wiring import install
 
 
+async def test_together_binary_schema_is_forwarded_through_the_host_judge() -> None:
+    ctx = Context(log=EventLog())
+    client = FakeInference((Completion("SCORE: 1\nThe candidate is correct."), Completion('{"score":1}')))
+    task = arithmetic_task(grader=verifyit_package(JudgeSpec(
+        rubric="checklist", criteria=("Correct arithmetic",), exact_gate=False,
+    )).grader)
+    machines = ShellboxContext()
+    policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": "zai-org/GLM-5.3-Flash"})
+    spec = lower(task, lowering_settings(policy), machines)
+    engine = JudgeEngine(
+        rollout_engine(machines, command_timeout=None), ctx, client,
+        hosted_base_url="https://api.together.ai/v1",
+    )
+
+    result = await GradingResource(engine, "judge").grade(GradeCandidate(spec, Candidate("Twelve")))
+    await ctx.drain()
+
+    assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
+    first, retry = client.requests
+    assert first.response_format is None
+    assert retry.response_format is not None
+    assert retry.response_format["type"] == "json_schema"
+
+
 async def test_cancel_host_judge_cancels_recorded_inference() -> None:
     entered, cancelled = asyncio.Event(), asyncio.Event()
 

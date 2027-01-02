@@ -69,6 +69,18 @@ async def test_retry_telemetry_preserves_wire_and_completion_values(transport_re
     assert len(backend.calls) == (2 if transport_retry else 1)
 
 
+async def test_response_format_reaches_provider_and_changes_replay_identity() -> None:
+    ordinary = request()
+    response_format = {"type": "json_schema", "json_schema": {"name": "score", "schema": {"type": "object"}}}
+    structured = replace(ordinary, response_format=response_format)
+    backend = Backend((provider_completion(),))
+
+    await GlmInference(backend, "provider").complete(structured)
+
+    assert backend.calls[-1][2]["response_format"] == response_format
+    assert ordinary.identity() != structured.identity()
+
+
 @pytest.mark.parametrize(
     "error,expected,calls,retry_count",
     [
