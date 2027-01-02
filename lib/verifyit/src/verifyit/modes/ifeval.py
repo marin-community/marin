@@ -42,7 +42,9 @@ CONSTRAINTS: dict[str, Check] = {}
 LANGUAGE_DETECTOR_SEED = 0
 DEFAULT_SECTION_SPLITTER = "Section"
 DEFAULT_RELATION = "at least"
-COMPARE_RELATIONS = frozenset({"at least", "less than", "at most", "equal", "exactly"})
+RELATION_EXACT = "exactly"
+
+COMPARE_RELATIONS = frozenset({"at least", "less than", "at most", "equal", RELATION_EXACT})
 """The relations ``compare`` applies; open-instruct adds ``more than`` and ``around``."""
 
 PARAGRAPH_SEPARATOR = re.compile(r"\n\s*\n+")
@@ -364,7 +366,7 @@ def relation_bounds(
         return RelationBounds(0, expected - 1)
     if relation == "at most":
         return RelationBounds(0, expected)
-    if relation in ("equal", "exactly"):
+    if relation in ("equal", RELATION_EXACT):
         return RelationBounds(expected, expected)
     if relation == "around":
         tolerance = around_tolerance(expected, around)
@@ -497,7 +499,7 @@ def keyword_frequency(text: str, params: dict) -> tuple[bool, str]:
 @constraint(ifeval_ids.WORD_COUNT_DIFFERENT_NUMBERS)
 def word_count_different_numbers(text: str, params: dict) -> tuple[bool, str]:
     """The prompt asks for the keyword N times and does not show the stored relation, so the count must be N."""
-    return keyword_frequency(text, {**params, "relation": "exactly"})
+    return keyword_frequency(text, {**params, "relation": RELATION_EXACT})
 
 
 @constraint(ifeval_ids.KEYWORD_SPECIFIC_POSITION)
@@ -672,12 +674,13 @@ def quotation(text: str, params: dict) -> tuple[bool, str]:
 
 @constraint(ifeval_ids.NUMBER_BULLET_LISTS)
 def number_bullet_lists(text: str, params: dict) -> tuple[bool, str]:
+    """Count bullet-point lines and compare them with ``num_bullets`` under ``relation``."""
     expected = params.get("num_bullets")
     if not isinstance(expected, int):
         return False, "missing num_bullets"
     # A line of only markers, such as the divider "* * *" or "---", is not a bullet point.
     actual = sum(1 for line in text.splitlines() if BULLET.match(line) and not BULLET_ONLY_LINE.match(line))
-    return actual == expected, f"bullets={actual} expected={expected}"
+    return _with_relation(actual, params.get("relation", RELATION_EXACT), expected, "bullets:")
 
 
 @constraint(ifeval_ids.TITLE)
@@ -715,7 +718,9 @@ def multiple_sections(text: str, params: dict) -> tuple[bool, str]:
     ]
     if any(not WORD.search(body) for body in bodies):
         return False, "a section has no text after its marker"
-    return len(markers) == expected, f"sections={len(markers)} expected={expected} splitter={splitter!r}"
+    return _with_relation(
+        len(markers), params.get("relation", RELATION_EXACT), expected, f"sections splitter={splitter!r}:"
+    )
 
 
 @constraint(ifeval_ids.NUMBER_HIGHLIGHTED_SECTIONS)
@@ -724,7 +729,7 @@ def number_highlighted_sections(text: str, params: dict) -> tuple[bool, str]:
     if not isinstance(expected, int):
         return False, "missing num_highlights"
     actual = sum(1 for match in MARKDOWN_HIGHLIGHT.finditer(text) if WORD.search(match.group(2)))
-    return actual >= expected, f"highlights={actual} need>={expected}"
+    return _with_relation(actual, params.get("relation", DEFAULT_RELATION), expected, "highlights:")
 
 
 def outside_spans(text: str, spans: list[re.Match]) -> str | None:
@@ -862,7 +867,7 @@ def number_placeholders(text: str, params: dict) -> tuple[bool, str]:
     if not isinstance(expected, int):
         return False, "missing num_placeholders"
     actual = len(SQUARE_BRACKETS.findall(text))
-    return actual >= expected, f"placeholders={actual} need>={expected}"
+    return _with_relation(actual, params.get("relation", DEFAULT_RELATION), expected, "placeholders:")
 
 
 # === paragraphs =============================================================
