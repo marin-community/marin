@@ -11,6 +11,7 @@ target values. The SpreadsheetBench evaluation parquet files are not read.
 """
 
 import json
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,12 @@ from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 from taskcompendium.runtime.resources import inline_resource
 
+from experiments.post_training.task_curation.datasets.spreadsheet_rl_positions import (
+    format_positions,
+    parse_answer_positions,
+    workbook_sheet_names,
+)
+from experiments.post_training.task_curation.datasets.spreadsheet_rl_repairs import repair_workbook_metadata
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -49,8 +56,9 @@ DATASET = "Spreadsheet-RL"
 REPO = "Spreadsheet-RL/Spreadsheet-RL"
 REVISION = "e6a1764ce3e0b34bbd5ddd08328d12ad3dc8c952"
 SOURCE_ID = source_identifier(SourceOrigin.SPREADSHEET_RL, DATASET, "train", None)
-VERSION = "2026.12.25.1"
+VERSION = "2027.01.01.1"
 GRADE_SCRIPT = Path(__file__).with_name("spreadsheet_rl_grade.py").read_text(encoding="utf-8")
+POSITIONS_SCRIPT = Path(__file__).with_name("spreadsheet_rl_positions.py").read_text(encoding="utf-8")
 README_SHA256 = "9f318fb935f34ebce27a380798114aefb3dd7170bf6f11203bc5e60613baca5a"
 WORKSPACE = "/workspace"
 OFFICERL_COMMIT = "45c6a0329c968ccd27c8b2516b4795317241a410"
@@ -73,6 +81,216 @@ RUN apt-get update \\
  && rm -rf /opt/OfficeRL-{OFFICERL_COMMIT} /tmp/officerl.tgz
 WORKDIR {WORKSPACE}
 """
+
+
+TARGET_ERROR_VALUE_DROP_SOURCE_IDS = frozenset(
+    {
+        "spreadsheetbench/spreadsheet/1_33094",
+        "spreadsheetbench/spreadsheet/2_33094",
+        "spreadsheetbench/spreadsheet/3_33094",
+        "spreadsheetbench/spreadsheet/1_33157",
+        "spreadsheetbench/spreadsheet/2_33157",
+    }
+)
+
+REPAIR_SOURCE_IDS = TARGET_ERROR_VALUE_DROP_SOURCE_IDS | frozenset(
+    {
+        "spreadsheetbench/spreadsheet/1_105-13",
+        "spreadsheetbench/spreadsheet/1_115-31",
+        "spreadsheetbench/spreadsheet/1_122-39",
+        "spreadsheetbench/spreadsheet/1_124-46",
+        "spreadsheetbench/spreadsheet/1_130-3",
+        "spreadsheetbench/spreadsheet/1_130-9",
+        "spreadsheetbench/spreadsheet/1_141-20",
+        "spreadsheetbench/spreadsheet/1_147-7",
+        "spreadsheetbench/spreadsheet/1_156-14",
+        "spreadsheetbench/spreadsheet/1_164-22",
+        "spreadsheetbench/spreadsheet/1_170-13",
+        "spreadsheetbench/spreadsheet/1_172-10",
+        "spreadsheetbench/spreadsheet/1_184-45",
+        "spreadsheetbench/spreadsheet/1_184-6",
+        "spreadsheetbench/spreadsheet/1_188-47",
+        "spreadsheetbench/spreadsheet/1_196-35",
+        "spreadsheetbench/spreadsheet/1_247-24",
+        "spreadsheetbench/spreadsheet/1_374-9",
+        "spreadsheetbench/spreadsheet/1_37456",
+        "spreadsheetbench/spreadsheet/1_41801",
+        "spreadsheetbench/spreadsheet/1_450-9",
+        "spreadsheetbench/spreadsheet/1_45181",
+        "spreadsheetbench/spreadsheet/1_488-14",
+        "spreadsheetbench/spreadsheet/1_52763",
+        "spreadsheetbench/spreadsheet/1_532-3",
+        "spreadsheetbench/spreadsheet/1_575-15",
+        "spreadsheetbench/spreadsheet/1_7-5",
+        "spreadsheetbench/spreadsheet/1_73-45",
+        "spreadsheetbench/spreadsheet/1_99-24",
+        "spreadsheetbench/spreadsheet/1_CF_25745",
+        "spreadsheetbench/spreadsheet/2_105-13",
+        "spreadsheetbench/spreadsheet/2_115-31",
+        "spreadsheetbench/spreadsheet/2_122-39",
+        "spreadsheetbench/spreadsheet/2_124-46",
+        "spreadsheetbench/spreadsheet/2_130-3",
+        "spreadsheetbench/spreadsheet/2_130-9",
+        "spreadsheetbench/spreadsheet/2_141-20",
+        "spreadsheetbench/spreadsheet/2_147-7",
+        "spreadsheetbench/spreadsheet/2_156-14",
+        "spreadsheetbench/spreadsheet/2_164-22",
+        "spreadsheetbench/spreadsheet/2_170-13",
+        "spreadsheetbench/spreadsheet/2_172-10",
+        "spreadsheetbench/spreadsheet/2_184-45",
+        "spreadsheetbench/spreadsheet/2_184-6",
+        "spreadsheetbench/spreadsheet/2_188-47",
+        "spreadsheetbench/spreadsheet/2_196-35",
+        "spreadsheetbench/spreadsheet/2_247-24",
+        "spreadsheetbench/spreadsheet/2_248-48",
+        "spreadsheetbench/spreadsheet/2_374-9",
+        "spreadsheetbench/spreadsheet/2_37456",
+        "spreadsheetbench/spreadsheet/2_41801",
+        "spreadsheetbench/spreadsheet/2_450-9",
+        "spreadsheetbench/spreadsheet/2_45181",
+        "spreadsheetbench/spreadsheet/2_488-14",
+        "spreadsheetbench/spreadsheet/2_49237",
+        "spreadsheetbench/spreadsheet/2_52763",
+        "spreadsheetbench/spreadsheet/2_532-3",
+        "spreadsheetbench/spreadsheet/2_575-15",
+        "spreadsheetbench/spreadsheet/2_7-5",
+        "spreadsheetbench/spreadsheet/2_73-45",
+        "spreadsheetbench/spreadsheet/2_99-24",
+        "spreadsheetbench/spreadsheet/2_CF_25745",
+        "spreadsheetbench/spreadsheet/3_105-13",
+        "spreadsheetbench/spreadsheet/3_115-31",
+        "spreadsheetbench/spreadsheet/3_122-39",
+        "spreadsheetbench/spreadsheet/3_124-46",
+        "spreadsheetbench/spreadsheet/3_130-3",
+        "spreadsheetbench/spreadsheet/3_130-9",
+        "spreadsheetbench/spreadsheet/3_141-20",
+        "spreadsheetbench/spreadsheet/3_147-7",
+        "spreadsheetbench/spreadsheet/3_156-14",
+        "spreadsheetbench/spreadsheet/3_164-22",
+        "spreadsheetbench/spreadsheet/3_170-13",
+        "spreadsheetbench/spreadsheet/3_172-10",
+        "spreadsheetbench/spreadsheet/3_184-45",
+        "spreadsheetbench/spreadsheet/3_184-6",
+        "spreadsheetbench/spreadsheet/3_188-47",
+        "spreadsheetbench/spreadsheet/3_196-35",
+        "spreadsheetbench/spreadsheet/3_247-24",
+        "spreadsheetbench/spreadsheet/3_248-48",
+        "spreadsheetbench/spreadsheet/3_34435",
+        "spreadsheetbench/spreadsheet/3_374-9",
+        "spreadsheetbench/spreadsheet/3_37456",
+        "spreadsheetbench/spreadsheet/3_41801",
+        "spreadsheetbench/spreadsheet/3_450-9",
+        "spreadsheetbench/spreadsheet/3_45181",
+        "spreadsheetbench/spreadsheet/3_488-14",
+        "spreadsheetbench/spreadsheet/3_52763",
+        "spreadsheetbench/spreadsheet/3_532-3",
+        "spreadsheetbench/spreadsheet/3_56953",
+        "spreadsheetbench/spreadsheet/3_575-15",
+        "spreadsheetbench/spreadsheet/3_7-5",
+        "spreadsheetbench/spreadsheet/3_73-45",
+        "spreadsheetbench/spreadsheet/3_99-24",
+        "spreadsheetbench/spreadsheet/3_CF_25745",
+        "spreadsheetbench_2/Debugging/04_01",
+        "spreadsheetbench_2/Debugging/04_02",
+        "spreadsheetbench_2/Debugging/04_03",
+        "spreadsheetbench_2/Debugging/04_04",
+        "spreadsheetbench_2/Debugging/04_05",
+        "spreadsheetbench_2/Debugging/04_06",
+        "spreadsheetbench_2/Debugging/04_07",
+        "spreadsheetbench_2/Debugging/04_08",
+        "spreadsheetbench_2/Debugging/04_09",
+        "spreadsheetbench_2/Debugging/04_10",
+        "spreadsheetbench_2/Financial_Model/02_01",
+        "spreadsheetbench_2/Financial_Model/02_02",
+        "spreadsheetbench_2/Financial_Model/02_03",
+        "spreadsheetbench_2/Financial_Model/02_04",
+        "spreadsheetbench_2/Financial_Model/02_05",
+        "spreadsheetbench_2/Financial_Model/14_01",
+        "spreadsheetbench_2/Financial_Model/14_02",
+        "spreadsheetbench_2/Financial_Model/14_03",
+        "spreadsheetbench_2/Financial_Model/14_04",
+        "spreadsheetbench_2/Financial_Model/14_05",
+    }
+)
+
+DUPLICATE_TASK_LOCATORS = frozenset(
+    {
+        "test_2_qwen3_coder.parquet:14",
+        "test_2_qwen3_coder.parquet:15",
+        "test_2_qwen3_coder.parquet:199",
+        "test_2_qwen3_coder.parquet:223",
+        "test_2_qwen3_coder.parquet:224",
+        "test_2_qwen3_coder.parquet:229",
+        "test_2_qwen3_coder.parquet:230",
+        "test_2_qwen3_coder.parquet:256",
+        "test_2_qwen3_coder.parquet:259",
+        "test_2_qwen3_coder.parquet:267",
+        "test_2_qwen3_coder.parquet:270",
+        "test_2_qwen3_coder.parquet:290",
+        "test_2_qwen3_coder.parquet:4",
+        "test_2_qwen3_coder.parquet:50",
+        "test_2_qwen3_coder.parquet:51",
+        "test_2_qwen3_coder.parquet:57",
+        "test_2_qwen3_coder.parquet:58",
+        "test_2_qwen3_coder.parquet:6",
+        "test_2_qwen3_coder.parquet:7",
+        "test_2_qwen3_coder.parquet:89",
+        "test_domain_qwen3_coder.parquet:176",
+        "test_qwen3_coder.parquet:104",
+        "test_qwen3_coder.parquet:105",
+        "test_qwen3_coder.parquet:107",
+        "test_qwen3_coder.parquet:113",
+        "test_qwen3_coder.parquet:116",
+        "test_qwen3_coder.parquet:118",
+        "test_qwen3_coder.parquet:138",
+        "test_qwen3_coder.parquet:182",
+        "test_qwen3_coder.parquet:199",
+        "test_qwen3_coder.parquet:211",
+        "test_qwen3_coder.parquet:221",
+        "test_qwen3_coder.parquet:226",
+        "test_qwen3_coder.parquet:228",
+        "test_qwen3_coder.parquet:234",
+        "test_qwen3_coder.parquet:236",
+        "test_qwen3_coder.parquet:24",
+        "test_qwen3_coder.parquet:256",
+        "test_qwen3_coder.parquet:260",
+        "test_qwen3_coder.parquet:269",
+        "test_qwen3_coder.parquet:27",
+        "test_qwen3_coder.parquet:301",
+        "test_qwen3_coder.parquet:342",
+        "test_qwen3_coder.parquet:347",
+        "test_qwen3_coder.parquet:350",
+        "test_qwen3_coder.parquet:357",
+        "test_qwen3_coder.parquet:386",
+        "test_qwen3_coder.parquet:395",
+        "test_qwen3_coder.parquet:396",
+        "test_qwen3_coder.parquet:409",
+        "test_qwen3_coder.parquet:415",
+        "test_qwen3_coder.parquet:449",
+        "test_qwen3_coder.parquet:45",
+        "test_qwen3_coder.parquet:453",
+        "test_qwen3_coder.parquet:456",
+        "test_qwen3_coder.parquet:477",
+        "test_qwen3_coder.parquet:489",
+        "test_qwen3_coder.parquet:514",
+        "test_qwen3_coder.parquet:521",
+        "test_qwen3_coder.parquet:523",
+        "test_qwen3_coder.parquet:546",
+        "test_qwen3_coder.parquet:553",
+        "test_qwen3_coder.parquet:559",
+        "test_qwen3_coder.parquet:570",
+        "test_qwen3_coder.parquet:59",
+        "test_qwen3_coder.parquet:591",
+        "test_qwen3_coder.parquet:594",
+        "test_qwen3_coder.parquet:647",
+        "test_qwen3_coder.parquet:65",
+        "test_qwen3_coder.parquet:652",
+        "test_qwen3_coder.parquet:80",
+        "test_qwen3_coder.parquet:86",
+        "test_qwen3_coder.parquet:90",
+        "test_qwen3_coder.parquet:98",
+    }
+)
 
 
 def _read_workbooks(context: ConversionContext, task_id: str) -> tuple[bytes, bytes]:
@@ -111,12 +329,54 @@ def _messages(value: Any) -> list[dict[str, Any]]:
     return value
 
 
+def _duplicate_locator(row: RawRow) -> str:
+    locator = row.source.row.rsplit("/", 1)[-1]
+    return locator
+
+
+def _rewrite_target_prompt(content: str, positions: list[tuple[str, str]]) -> str:
+    sheet, cell_range = positions[0]
+    content = re.sub(r"^Target sheet\(s\) not found in workbook:[^\n]*\n?", "", content, flags=re.MULTILINE)
+    content = re.sub(r"^Target sheet: [^\n]*$", f"Target sheet: {sheet}", content, flags=re.MULTILINE)
+    content = re.sub(r"^Target range\(s\): [^\n]*$", f"Target range(s): {cell_range}", content, flags=re.MULTILINE)
+    content = re.sub(r"target ranges \([^)]*\)", f"target ranges ({format_positions(positions)})", content)
+    return content
+
+
+def _repaired_content(
+    events: tuple[TextMessage, ...],
+    raw_answer_position: str,
+    input_bytes: bytes,
+    target_bytes: bytes,
+    task_id: str,
+) -> tuple[tuple[TextMessage, ...], str, list[tuple[str, str]]] | ImportRejection:
+    if task_id in REPAIR_SOURCE_IDS:
+        repair = repair_workbook_metadata(raw_answer_position, input_bytes, target_bytes)
+        if repair.source_defect is not None:
+            return source_defect(repair.source_defect, repair.source_defect_detail or task_id)
+        if repair.error_cells and task_id in TARGET_ERROR_VALUE_DROP_SOURCE_IDS:
+            return source_defect("target_workbook_error_values", "; ".join(repair.error_cells))
+        positions = list(repair.positions)
+        answer_position = repair.answer_position
+    else:
+        sheet_names = workbook_sheet_names(target_bytes)
+        positions = parse_answer_positions(raw_answer_position, sheet_names)
+        answer_position = format_positions(positions)
+    if answer_position != raw_answer_position and len(positions) == 1:
+        events = tuple(
+            TextMessage(role=event.role, content=_rewrite_target_prompt(event.content, positions)) for event in events
+        )
+    return events, answer_position, positions
+
+
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     try:
         extra = row.data["extra_info"]
         if isinstance(extra, str):
             extra = json.loads(extra)
         task_id = str(extra["id"])
+        if _duplicate_locator(row) in DUPLICATE_TASK_LOCATORS:
+            return source_defect("duplicate_task_spec", f"{task_id} duplicates its retained representative")
         if str(extra.get("split") or "train") != "train":
             return source_defect("non_train_split", str(extra.get("split")))
         messages = _messages(row.data["prompt"])
@@ -127,13 +387,17 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
         )
         if not any(event.role == "user" for event in events):
             return source_defect("missing_user_prompt", task_id)
-        answer_position = str(extra.get("answer_position") or "")
+        raw_answer_position = str(extra.get("answer_position") or "")
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         return source_defect("malformed_spreadsheet_row", str(error))
     try:
         input_bytes, target_bytes = _read_workbooks(context, task_id)
     except KeyError:
         return source_defect("missing_spreadsheet_row", task_id)
+    repaired = _repaired_content(events, raw_answer_position, input_bytes, target_bytes, task_id)
+    if isinstance(repaired, ImportRejection):
+        return repaired
+    events, answer_position, positions = repaired
     workspace = WORKSPACE
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
@@ -167,8 +431,18 @@ def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejecti
     )
     verifier = (
         inline_resource("grade.py", GRADE_SCRIPT.encode()),
+        inline_resource("spreadsheet_rl_positions.py", POSITIONS_SCRIPT.encode()),
         inline_resource("target.xlsx", target_bytes),
-        inline_resource("meta.json", json.dumps({"answer_position": answer_position}, sort_keys=True).encode()),
+        inline_resource(
+            "meta.json",
+            json.dumps(
+                {
+                    "answer_position": answer_position,
+                    "positions": [{"sheet": sheet, "range": cell_range} for sheet, cell_range in positions],
+                },
+                sort_keys=True,
+            ).encode(),
+        ),
     )
     return TaskSpec(
         id=row.id,

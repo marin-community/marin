@@ -28,7 +28,6 @@ import jax
 import jax.numpy as jnp
 import jmp
 import optax
-from haliax.partitioning import set_mesh
 from jax.sharding import NamedSharding
 from jax.sharding import PartitionSpec as P
 from levanter.callbacks._core import ProgressEvent
@@ -91,7 +90,7 @@ def recovery_train(config: RecoveryRunConfig) -> None:
         replica_axis_size=config.replica_axis_size,
         model_axis_size=config.model_axis_size,
     )
-    with set_mesh(mesh):
+    with jax.set_mesh(mesh):
 
         @jax.jit
         def _init() -> GrugTrainState:

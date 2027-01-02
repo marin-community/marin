@@ -7,12 +7,21 @@ import json
 from pathlib import Path
 from typing import cast
 
-from experiments.post_training.task_curation.datasets.nemotron_ultra.components import sources
+from taskcompendium.models import AssistantToolCalls, ConversationToolCall, TaskSpec, TextMessage
+from taskcompendium.pipeline.models import Reply
+
+from experiments.post_training.task_curation.datasets.nemotron_ultra.components import pipeline_name, sources
 from experiments.post_training.task_curation.pipeline import CurationRecipe
+from experiments.post_training.task_curation.tests.conversion import converted_task
 
 FIXTURES = Path(__file__).parent / "fixtures/nemotron_ultra"
 
 RECIPES = {source.name: cast(CurationRecipe, source.config) for source in sources()}
+
+STRUCTURED_TOOL = "ultra_v3_agentic_rl_step73_structured_outputs_v2"
+STDIN_BUFFER_SUM = "```python\nimport sys\na, b = map(int, sys.stdin.buffer.read().split())\nprint(a + b)\n```"
+SCHEDULE = '[{"event_id": 0, "start_time": "10:30", "duration": 30}]'
+EARLY_SCHEDULE = '[{"event_id": 0, "start_time": "09:00", "duration": 30}]'
 
 SWE_GYM_INSTANCE = "gym-1"
 
@@ -246,3 +255,19 @@ COMPONENT_ROWS: dict[str, dict] = {
         response_mode="tool_call",
     ),
 }
+
+
+def reply(content: str) -> Reply:
+    return Reply(TextMessage(role="assistant", content=content))
+
+
+def report_call(count: object) -> Reply:
+    return Reply(
+        AssistantToolCalls(calls=(ConversationToolCall(call_id="1", name="report", arguments={"count": count}),))
+    )
+
+
+def component_task(path: str) -> TaskSpec:
+    """Convert the component's fixture row; the structured tool component lives in the mopd blend."""
+    blend = "mopd" if path == STRUCTURED_TOOL else "rlvr2"
+    return converted_task(RECIPES[pipeline_name(blend, path)], COMPONENT_ROWS[path])

@@ -10,7 +10,6 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from haliax import Axis
 from levanter.data.text.datasets import DatasetComponent, dataset_for_component
 from marin.datakit.chat_normalize import normalize_chat_to_parquet
 from marin.datakit.chat_render import MASKED_CHAT_FORMAT, build_masked_chat_cache
@@ -138,7 +137,7 @@ def test_v3_chat_supervises_only_the_final_assistant_turn(tmp_path, gpt2_tokeniz
     cache = build_masked_chat_cache(normalized.main_output_dir, cache_dir, gpt2_tokenizer)
     dataset = dataset_for_component(
         DatasetComponent(format=MASKED_CHAT_FORMAT, cache_dir=cache_dir, pack=False),
-        Axis("position", 512),
+        512,
         cache,
         eos_id=gpt2_tokenizer.eos_token_id,
         block_cross_document_attention=True,
