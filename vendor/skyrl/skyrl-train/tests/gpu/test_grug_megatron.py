@@ -762,8 +762,9 @@ def test_cpu_offloaded_optimizer_load_does_not_stage_moments_on_cuda(dtype):
         torch.testing.assert_close(parameter.cpu(), continued, rtol=0, atol=0)
 
 
-def test_grug_megatron_cpu_offloaded_optimizer_resumes_checkpoint(tmp_path):
-    """A checkpoint saved with CPU optimizer offload loads, restores the weights, and continues.
+@pytest.mark.parametrize("sharding_type", ["dp_reshardable", "fully_reshardable"])
+def test_grug_megatron_cpu_offloaded_optimizer_resumes_checkpoint(tmp_path, sharding_type):
+    """A checkpoint saved with CPU optimizer offload loads in new processes and continues.
 
     Training from the checkpoint again must repeat the step taken right after saving it, which
     holds only if the CPU-offloaded masters and moments were restored too. The load must also
@@ -776,7 +777,7 @@ def test_grug_megatron_cpu_offloaded_optimizer_resumes_checkpoint(tmp_path):
     write_tiny_checkpoint(model_path)
     cfg = _config(str(model_path), world_size=world_size, pp=1, ep=1)
     megatron = cfg.trainer.policy.megatron_config
-    megatron.optimizer_checkpoint_sharding_type = "dp_reshardable"
+    megatron.optimizer_checkpoint_sharding_type = sharding_type
     megatron.optimizer_config_kwargs.optimizer_cpu_offload = True
     megatron.optimizer_config_kwargs.optimizer_offload_fraction = 1.0
     tokenizer = AutoTokenizer.from_pretrained(model_path)
@@ -794,6 +795,11 @@ def test_grug_megatron_cpu_offloaded_optimizer_resumes_checkpoint(tmp_path):
 
         # Saving stages an S3 snapshot. Finish publishing it before restoring.
         ray.get(policy.async_run_ray_method("pass_through", "finish_checkpoint"))
+
+        # A real resume starts from new processes that hold the initial weights.
+        ray.shutdown()
+        initialize_ray(cfg)
+        policy = _init_policy(cfg, world_size)
         ray.get(policy.async_run_ray_method("pass_through", "load_checkpoint", checkpoint_dir))
         idle_pinned = ray.get([actor.__ray_call__.remote(_idle_pinned_host_bytes) for actor in policy._actor_handlers])
         restored = rank0_validation_snapshot(policy, PARAMETER_NAMES)
