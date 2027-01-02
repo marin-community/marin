@@ -282,7 +282,9 @@ THINK_DELIMITERS: tuple[tuple[str, str], ...] = (
 )
 
 LENGTH_STOP_REASONS: frozenset[str] = frozenset({"length", "context_length", "max_tokens", "context"})
-CANONICAL_ROLLOUT_SCHEMA_VERSION = 5
+CANONICAL_ROLLOUT_SCHEMA_VERSION = 6
+MATH_PROOFS_SOURCE = "nvidia/Nemotron-Math-Proofs-v3-RL"
+MATH_PROOFS_REPAIRED_SHARDS = "math-proofs-atlas103-*"
 
 IMAGE_SOURCES: frozenset[str] = frozenset(
     {
@@ -2144,6 +2146,7 @@ class SeedRolloutStore:
                 LEFT JOIN indexed_files f ON f.path = r.parquet_path
                 LEFT JOIN shards s ON s.shard_id = r.shard_id
                 LEFT JOIN shards sf ON sf.shard_id = f.shard_id
+                WHERE r.source != ? OR r.shard_id GLOB ?
             ),
             -- Evaluate the canonical choice once per ranked row before joining its payload.
             selected AS MATERIALIZED (
@@ -2162,6 +2165,7 @@ class SeedRolloutStore:
                         WHERE child.pool_task_key = p.pool_task_key AND child.teacher = p.teacher
                           AND child.mode = p.mode AND child.source = p.source AND child.task_id = p.task_id
                           AND child.teacher_revision IS p.teacher_revision
+                          AND (child.source != ? OR child.shard_id GLOB ?)
                           AND (
                               EXISTS (SELECT 1 FROM json_each(lineage.task_keys) WHERE value = p.pool_task_key)
                               OR (original.release IS NULL AND (
@@ -2202,6 +2206,7 @@ class SeedRolloutStore:
                       AND prior.parquet_path != chosen.parquet_path
                       AND prior_file.mtime < protection.cutoff
                       AND prior.training_exclusion_reason IS NULL AND quarantine.shard_id IS NULL
+                      AND (prior.source != ? OR prior.shard_id GLOB ?)
                       AND COALESCE(CASE WHEN correction.release IS NULL THEN prior.outcome
                                         ELSE correction.canonical_outcome END, '')
                               NOT IN ('infra_error', 'unavailable')
@@ -2264,7 +2269,11 @@ class SeedRolloutStore:
               AND (failures.parquet_path IS NULL OR r.reward IS NOT NULL)
               AND r.source NOT IN ({excluded_source_parameters})
             """,
-            (*sorted(LENGTH_STOP_REASONS), *EXCLUDED_TRAINING_SOURCES),
+            (
+                *(MATH_PROOFS_SOURCE, MATH_PROOFS_REPAIRED_SHARDS) * 3,
+                *sorted(LENGTH_STOP_REASONS),
+                *EXCLUDED_TRAINING_SOURCES,
+            ),
         )
         conn.execute("DROP TABLE verified_chat_children")
         conn.execute("DROP TABLE audited_training_exclusions")
