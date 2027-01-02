@@ -149,6 +149,13 @@ class FileMachine(ShellboxMachine):
                     assert stream is not None
                     self.files["/" + member.name] = stream.read()
             return EXITED
+        if command.argv[:2] == ("sh", "-c") and command.argv[3:4] == ("grading-input-conflicts",):
+            for kind, path in zip(command.argv[4::2], command.argv[5::2], strict=True):
+                self.files.pop(path, None)
+                if kind == "f" or kind == "o":
+                    for name in [known for known in self.files if known.startswith(path + "/")]:
+                        del self.files[name]
+            return EXITED
         if command.argv[:2] == ("rm", "-f"):
             for path in command.argv[2:]:
                 self.files.pop(path, None)
@@ -185,6 +192,8 @@ class CodePreparationMachine(FileMachine):
     """Model a code grader whose preparation requires the staged answer."""
 
     async def run(self, command: Command):
+        if command.argv[:2] == ("sh", "-c") and command.argv[3:4] == ("grading-input-conflicts",):
+            return await super().run(command)
         prepares = any("/tests/prepare.py" in argument for argument in command.argv)
         runs = any("/app/program.py" in argument for argument in command.argv)
         if prepares:
@@ -342,7 +351,6 @@ class LocalGradingMachine(ShellboxProcessMachine):
                 self.local(path).mkdir(parents=True, exist_ok=True)
             return EXITED
         if command.argv[:2] == ("tar", "-xf"):
-            assert "--overwrite" in command.argv, "a captured workspace must replace setup fixtures"
             with tarfile.open(self.local(command.argv[2])) as archive:
                 archive.extractall(self.root, filter="data")
             return EXITED
@@ -969,9 +977,27 @@ async def test_agent_machine_script_grader_stages_the_captured_answer_file(shell
 
 
 @pytest.mark.asyncio
-async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task, tmp_path):
+@pytest.mark.parametrize(
+    "setup_command,preserved_path",
+    [
+        pytest.param("test ! -e solution.txt && echo initial > solution.txt", None, id="file"),
+        pytest.param(
+            "test ! -e solution.txt && mkdir solution.txt && echo initial > solution.txt/initial",
+            None,
+            id="directory",
+        ),
+        pytest.param(
+            "test ! -e solution.txt && echo keep > elsewhere && ln -s elsewhere solution.txt",
+            "elsewhere",
+            id="symlink",
+        ),
+    ],
+)
+async def test_grader_setup_cannot_overwrite_captured_candidate_files(
+    shell_task, tmp_path, setup_command, preserved_path
+):
     grader = ScriptGrader(
-        argv=("sh", "-c", 'test "$(cat solution.txt)" = solved'),
+        argv=("sh", "-c", 'test -f solution.txt && test "$(cat solution.txt)" = solved'),
         cwd="/app",
         answer_path=None,
         reward=ExitCodeReward(),
@@ -979,7 +1005,7 @@ async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task
             environment=GRADER_ENVIRONMENT.model_copy(
                 update={
                     "working_directory": "/app",
-                    "setup_commands": ("test ! -e solution.txt && echo initial > solution.txt",),
+                    "setup_commands": (setup_command,),
                 }
             )
         ),
@@ -992,6 +1018,8 @@ async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task
         GRADER_MACHINE,
     )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
+    if preserved_path is not None:
+        assert (tmp_path / "app" / preserved_path).read_text() == "keep\n"
 
 
 @pytest.mark.asyncio
