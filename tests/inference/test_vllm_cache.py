@@ -220,15 +220,25 @@ def test_cache_isolated_by_launcher_and_compile_identity(local_marin_prefix: Pat
     other_args.close()
 
 
-def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(local_marin_prefix: Path) -> None:
-    def prepare(rank: int, address_args: tuple[str, ...]) -> VllmCompilationCache:
+def test_distributed_cache_restores_each_rank_after_rendezvous_changes(local_marin_prefix: Path) -> None:
+    def prepare(rank: int, rendezvous_args: tuple[str, ...]) -> VllmCompilationCache:
         return _prepare_cache(
-            extra_cli_args=(*address_args, "--node-rank", str(rank), "--pipeline-parallel-size", "2"),
+            extra_cli_args=(*rendezvous_args, "--node-rank", str(rank), "--pipeline-parallel-size", "2"),
         )
 
     entry_name = "graph.bin"
     for rank in range(2):
-        cache = prepare(rank, ("--master-addr", "10.0.0.1", "--data-parallel-address=10.0.0.1"))
+        cache = prepare(
+            rank,
+            (
+                "--master-addr",
+                "10.0.0.1",
+                "--master-port",
+                "41001",
+                "--data-parallel-address=10.0.0.1",
+                "--data-parallel-rpc-port=41002",
+            ),
+        )
         try:
             graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / entry_name
             graph.parent.mkdir(parents=True, exist_ok=True)
@@ -238,7 +248,17 @@ def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(l
             cache.close()
 
     for rank in range(2):
-        cache = prepare(rank, ("--master_addr", "10.0.0.2", "-dpa=10.0.0.2"))
+        cache = prepare(
+            rank,
+            (
+                "--master_addr",
+                "10.0.0.2",
+                "--master_port=42001",
+                "-dpa=10.0.0.2",
+                "-dpp",
+                "42002",
+            ),
+        )
         try:
             graph = Path(cache.environment()["VLLM_CACHE_ROOT"]) / entry_name
             assert graph.read_text() == f"stage {rank}"
