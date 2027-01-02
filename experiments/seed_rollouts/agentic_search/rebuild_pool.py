@@ -134,11 +134,11 @@ def proof_manifest(
     tasks_per_source: int,
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     selected = {source: select_proof_rows(rows, source, tasks_per_source) for source in SOURCES}
-    teacher_map = teachers()
     placement = placements()
+    placed_teachers = {name: teacher for name, teacher in teachers().items() if name in placement}
     manifest_rows = []
     queue_position = 0
-    for teacher_name, teacher in sorted(teacher_map.items()):
+    for teacher_name, teacher in sorted(placed_teachers.items()):
         slot = placement[teacher_name].slot_for(0)
         for source in SOURCES:
             chosen = selected[source]

@@ -50,7 +50,8 @@ JUDGE_MODEL = "zai-org/GLM-5.3-Flash"
 JUDGE_REQUEST_TIMEOUT = 300.0
 JUDGE_TRANSPORT_ATTEMPTS = 6
 JUDGE_TRANSPORT_BUDGET = 1800.0
-JUDGE_MAX_COMPLETION_TOKENS = 2048
+JUDGE_MAX_COMPLETION_TOKENS = 8192
+JUDGE_INCOMPLETE_RETRY_TOKENS = 16384
 
 SUPPORT_THRESHOLD = 0.6
 """Share of the keyed/request distinctive terms the retrieved snippets must name."""
@@ -221,6 +222,7 @@ def judge_common() -> dict[str, Any]:
         "transport_attempts": JUDGE_TRANSPORT_ATTEMPTS,
         "transport_budget": JUDGE_TRANSPORT_BUDGET,
         "max_completion_tokens": JUDGE_MAX_COMPLETION_TOKENS,
+        "incomplete_retry_tokens": JUDGE_INCOMPLETE_RETRY_TOKENS,
         "strip_reasoning_blocks": True,
         "candidate_steps": (StripReasoningBlocks(),),
         "empty_output": EmptyOutputPolicy.GRADE,

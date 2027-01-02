@@ -9,9 +9,10 @@ from taskcompendium.models import TaskSpec, VerifyitGrader, verifyit_spec
 from verifyit.modes.grade_judge import grade_judge_candidate
 
 from experiments.post_training.task_curation.datasets.openresearcher.environment import ACTOR_IMAGE
+from experiments.seed_rollouts.agentic.placement import placements
 from experiments.seed_rollouts.agentic_search import sources
 from experiments.seed_rollouts.agentic_search.corpus_support import Row, SupportRecord
-from experiments.seed_rollouts.agentic_search.rebuild_pool import update_row
+from experiments.seed_rollouts.agentic_search.rebuild_pool import proof_manifest, update_row
 
 
 def test_distinctive_terms_and_support_cover_latin_and_cjk() -> None:
@@ -36,6 +37,8 @@ def test_abstention_prompt_and_reward_are_bound_per_grader() -> None:
     spec = verifyit_spec(grader)
     assert spec.references == ("Stuart Rosenberg",)
     assert spec.model == sources.JUDGE_MODEL == "zai-org/GLM-5.3-Flash"
+    assert spec.max_completion_tokens == sources.JUDGE_MAX_COMPLETION_TOKENS
+    assert spec.incomplete_retry_tokens == sources.JUDGE_INCOMPLETE_RETRY_TOKENS
     assert spec.label_scores == {"A": 1.0, "B": 0.0, "C": sources.ABSTENTION_REWARD}
     assert spec.exact_gate_answers == (sources.ABSTENTION_TOKEN,)
     assert spec.exact_gate_label == "C"
@@ -49,6 +52,8 @@ def test_open_deep_research_grader_judges_the_request_text() -> None:
     spec = verifyit_spec(sources.open_deep_research_grader(request))
     assert spec.references == (request,)
     assert spec.rubric == "labels"
+    assert spec.max_completion_tokens == 8192
+    assert spec.incomplete_retry_tokens == 16384
     assert "ABSTAIN" in sources.open_deep_research_prompt(request)
     verdict = grade_judge_candidate(spec, "ABSTAIN", connection=None, runtime=None)
     assert verdict.reward == sources.ABSTENTION_REWARD
@@ -133,3 +138,26 @@ def test_update_row_writes_the_environment_grader_and_prompt_columns() -> None:
     task = TaskSpec.model_validate_json(updated["task_spec"])
     assert task.labels["retrieval_support"] == sources.SUPPORTED
     assert task.labels["abstention_reward"] == str(sources.ABSTENTION_REWARD)
+
+
+def test_proof_manifest_only_uses_teachers_with_a_placement() -> None:
+    rows = [
+        {
+            "SOURCE": sources.DEEP_RESEARCH_SOURCE,
+            "TASK_ID": sources.deep_research_task_id(0),
+            "POOL_TASK_KEY": "deepresearch-0",
+        },
+        {
+            "SOURCE": sources.OPEN_DEEP_RESEARCH_SOURCE,
+            "TASK_ID": sources.open_deep_research_task_id(0),
+            "POOL_TASK_KEY": "opendeepresearch-0",
+        },
+    ]
+    manifest, selected = proof_manifest(rows, pool="pool", pool_revision="rev", tasks_per_source=1)
+    placed = set(placements())
+    assert {row["teacher"] for row in manifest} == placed
+    assert len(manifest) == 2 * len(placed)
+    assert selected == {
+        sources.DEEP_RESEARCH_SOURCE: [rows[0]["TASK_ID"]],
+        sources.OPEN_DEEP_RESEARCH_SOURCE: [rows[1]["TASK_ID"]],
+    }

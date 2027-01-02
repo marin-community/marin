@@ -775,6 +775,7 @@ so call it off the event loop, and call it before the client closes.
 The total-turn deadline excludes task startup and final verification. Pi and Terminus-2 start it as soon as they finish setup when setup has its own timeout.
 Its expiration cancels the harness and starts grading with `stop_reason="total_turn_timeout"`.
 A conversation grader receives no submission when the model never replies. A workspace grader can still score work left on the machine.
+An agent that expires with a tool call still unanswered records an `infra_error` with no reward instead of a scored submission failure.
 Backend command limits also stop commands that outlive an enclosing coroutine deadline.
 The command limit is separate from the tool-turn deadline.
 When these limits are finite, the shell harness's check requires the command limit to be less than the tool-turn deadline.
