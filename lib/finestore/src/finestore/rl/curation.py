@@ -256,6 +256,7 @@ class SourceOrigin(StrEnum):
     KYHE = "kyhe"
     ALEA_INSTITUTE = "alea-institute"
     CRAWLSHARK = "crawlshark"
+    CAIJIANFENG = "caijanfeng"
     CCORE = "ccore"
     PIYUSHGUPTA53 = "piyushgupta53"
     DATTASID = "dattasid"
@@ -275,6 +276,10 @@ class SourceOrigin(StrEnum):
     ENVCOMMONS = "EnvCommons"
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
+    LM_PROVERS = "lm-provers"
+    IUT_VANGUARD = "IUTVanguard"
+    REASONING_CORE = "reasoning-core"
+    TRL_LAB = "trl-lab"
     DEEPAUTONOMY = "DeepAutonomy"
 
 

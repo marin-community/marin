@@ -8,7 +8,7 @@ all of them pass. Structured tasks accept any schema-valid instance. Citation ta
 document part the source names, in any documented marker form. Freeform-formatting tasks carry at
 least one line matching one of the repaired prompt format patterns; the source's unstated match
 threshold is not carried into the grader. Conversion excludes malformed, vacuous or contradictory
-schemas and conflicting public language requirements.
+schemas, provably contradictory IFEval constraint sets, and conflicting public language requirements.
 """
 
 import json
@@ -28,6 +28,7 @@ from verifyit.grade import InvalidTask
 from verifyit.modes.grade_citation import PART_MARKER, validate_citation
 from verifyit.modes.grade_format_regex import validate_format_regex
 from verifyit.modes.grade_ifeval import resolve_checks
+from verifyit.modes.ifeval_satisfiability import contradictory_constraints
 from verifyit.spec import CitationSpec, Constraint, FormatRegexSpec, SchemaFormat
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
@@ -283,6 +284,12 @@ def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | Norma
         resolve_checks(constraints)
     except (InvalidTask, ValueError) as error:
         return unsupported("invalid_constraints", str(error))
+    contradictions = contradictory_constraints(constraints)
+    if contradictions:
+        return source_defect(
+            "contradictory_constraints",
+            "; ".join(f"{contradiction.kind.value}: {contradiction.detail}" for contradiction in contradictions),
+        )
     conflicts = language_conflicts(prompt, constraints)
     if conflicts:
         return source_defect(
@@ -397,7 +404,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 tags=("agentic", "multi-turn"),
                 notes=(
                     "IFEval-style deterministic checkers. Filter rows with empty constraint lists "
-                    "(vacuous pass) at conversion."
+                    "(vacuous pass) and provably contradictory constraint sets at conversion."
                 ),
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
@@ -405,7 +412,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-ifeval",
                 source=tasktrove_source(IFEVAL_CONFIG),
                 convert=TaskTroveConverter(IFEVAL_CONFIG, convert_ifeval),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=IFEVAL_RUBRIC,
             ),

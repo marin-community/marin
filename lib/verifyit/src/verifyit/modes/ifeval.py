@@ -30,12 +30,20 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass
 from itertools import chain, pairwise
+
+from verifyit.compat import StrEnum
+from verifyit.modes import ifeval_ids
 
 Check = Callable[[str, dict], tuple[bool, str]]
 
 CONSTRAINTS: dict[str, Check] = {}
 LANGUAGE_DETECTOR_SEED = 0
+DEFAULT_SECTION_SPLITTER = "Section"
+DEFAULT_RELATION = "at least"
+COMPARE_RELATIONS = frozenset({"at least", "less than", "at most", "equal", "exactly"})
+"""The relations ``compare`` applies; open-instruct adds ``more than`` and ``around``."""
 
 PARAGRAPH_SEPARATOR = re.compile(r"\n\s*\n+")
 SENTENCE_FINAL = ".!?\u2026"
@@ -149,7 +157,9 @@ TWO_RESPONSE_SEPARATOR = re.compile(r"(?<!\*)\*{6}(?!\*)")
 # the ellipsis "…". The full stops of other scripts, such as the hollow U+3002, are different marks.
 DOTS = ".\uff0e\ufe52\u2024\u2025\u2026"
 # Markdown emphasis or straight double quotes around the whole answer, as in "**My answer is yes.**".
-ANSWER_WRAPPING = re.compile(r'^(\*{1,2}|")(.*)\1$', re.DOTALL)
+ANSWER_WRAPPERS = ("**", "*", '"')
+"""Markers a constrained response may be wrapped in; the check strips the pair before comparing."""
+ANSWER_WRAPPING = re.compile(rf"^({'|'.join(re.escape(wrapper) for wrapper in ANSWER_WRAPPERS)})(.*)\1$", re.DOTALL)
 # Abbreviations whose dot ends no sentence in detectable_format:sentence_hyphens. "No.", "Fig." and
 # "Vol." are ones only before a number, as in "No. 5", since "no", "fig" and "vol" are also words.
 ABBREVIATIONS = frozenset({"mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "mt", "vs", "etc", "cf", "approx", "ph"})
@@ -313,16 +323,59 @@ def contains_keyword(text: str, keyword: str, word_boundary: bool = True) -> boo
 
 def compare(actual: int, relation: str, expected: int) -> tuple[bool, str] | None:
     """Apply an IFEval ``relation``, or ``None`` when the relation is not one IFEval defines."""
+    if relation not in COMPARE_RELATIONS:
+        return None
     detail = f"actual={actual} rel={relation} n={expected}"
+    bounds = relation_bounds(relation, expected)
+    return (bounds.accepts(actual), detail) if bounds is not None else None
+
+
+@dataclass(frozen=True)
+class RelationBounds:
+    """The counts one relation accepts; ``upper=None`` is unbounded above."""
+
+    lower: int
+    upper: int | None = None
+
+    def accepts(self, actual: int) -> bool:
+        return actual >= self.lower and (self.upper is None or actual <= self.upper)
+
+
+class AroundTolerance(StrEnum):
+    """How much slack ``around`` allows: a tenth of the target, or one sentence."""
+
+    TENTH = "tenth"
+    SENTENCE = "sentence"
+
+
+def around_tolerance(expected: int, tolerance: AroundTolerance = AroundTolerance.TENTH) -> int:
+    return 1 if tolerance is AroundTolerance.SENTENCE else max(round(expected * 0.1), 1)
+
+
+def relation_bounds(
+    relation: object, expected: int, *, around: AroundTolerance = AroundTolerance.TENTH
+) -> RelationBounds | None:
+    """The count interval one relation names, or ``None`` when IFEval does not define it."""
     if relation == "at least":
-        return actual >= expected, detail
+        return RelationBounds(expected, None)
+    if relation == "more than":
+        return RelationBounds(expected + 1, None)
     if relation == "less than":
-        return actual < expected, detail
+        return RelationBounds(0, expected - 1)
     if relation == "at most":
-        return actual <= expected, detail
+        return RelationBounds(0, expected)
     if relation in ("equal", "exactly"):
-        return actual == expected, detail
+        return RelationBounds(expected, expected)
+    if relation == "around":
+        tolerance = around_tolerance(expected, around)
+        return RelationBounds(max(expected - tolerance, 0), expected + tolerance)
     return None
+
+
+def section_splitter(params: dict) -> str | None:
+    """The section marker a ``multiple_sections`` row names, defaulting to ``Section``."""
+    splitter = params.get("section_spliter") or params.get("section_splitter") or DEFAULT_SECTION_SPLITTER
+    return splitter if isinstance(splitter, str) else None
 
 
 def _with_relation(actual: int, relation: str, expected: int, prefix: str) -> tuple[bool, str]:
@@ -336,7 +389,7 @@ def _with_relation(actual: int, relation: str, expected: int, prefix: str) -> tu
 # === length_constraints =====================================================
 
 
-@constraint("length_constraints:number_paragraphs")
+@constraint(ifeval_ids.NUMBER_PARAGRAPHS)
 def number_paragraphs(text: str, params: dict) -> tuple[bool, str]:
     """The prompt says that the markdown divider ``***`` separates paragraphs."""
     expected = params.get("num_paragraphs")
@@ -346,23 +399,23 @@ def number_paragraphs(text: str, params: dict) -> tuple[bool, str]:
     return len(parts) == expected, f"paragraphs={len(parts)} expected={expected}"
 
 
-@constraint("length_constraints:number_words")
+@constraint(ifeval_ids.NUMBER_WORDS)
 def number_words(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_words")
     if not isinstance(expected, int):
         return False, "missing num_words"
-    return _with_relation(len(words(text)), params.get("relation", "at least"), expected, "words:")
+    return _with_relation(len(words(text)), params.get("relation", DEFAULT_RELATION), expected, "words:")
 
 
-@constraint("length_constraints:number_sentences")
+@constraint(ifeval_ids.NUMBER_SENTENCES)
 def number_sentences(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_sentences")
     if not isinstance(expected, int):
         return False, "missing num_sentences"
-    return _with_relation(len(sentences(text)), params.get("relation", "at least"), expected, "sentences:")
+    return _with_relation(len(sentences(text)), params.get("relation", DEFAULT_RELATION), expected, "sentences:")
 
 
-@constraint("length_constraints:nth_paragraph_first_word")
+@constraint(ifeval_ids.NTH_PARAGRAPH_FIRST_WORD)
 def nth_paragraph_first_word(text: str, params: dict) -> tuple[bool, str]:
     expected_paragraphs = params.get("num_paragraphs")
     nth = params.get("nth_paragraph")
@@ -381,7 +434,7 @@ def nth_paragraph_first_word(text: str, params: dict) -> tuple[bool, str]:
 # === keywords ===============================================================
 
 
-@constraint("keywords:forbidden_words")
+@constraint(ifeval_ids.FORBIDDEN_WORDS)
 def forbidden_words(text: str, params: dict) -> tuple[bool, str]:
     forbidden = params.get("forbidden_words", [])
     if not isinstance(forbidden, list) or not all(isinstance(word, str) for word in forbidden):
@@ -392,7 +445,7 @@ def forbidden_words(text: str, params: dict) -> tuple[bool, str]:
     return not hits, f"hits={hits}"
 
 
-@constraint("keywords:exclude_word_harder")
+@constraint(ifeval_ids.EXCLUDE_WORD_HARDER)
 def exclude_word_harder(text: str, params: dict) -> tuple[bool, str]:
     keyword = params.get("keyword")
     if not isinstance(keyword, str) or not keyword.strip():
@@ -400,7 +453,7 @@ def exclude_word_harder(text: str, params: dict) -> tuple[bool, str]:
     return forbidden_words(text, {"forbidden_words": [keyword.strip()]})
 
 
-@constraint("keywords:word_once")
+@constraint(ifeval_ids.WORD_ONCE)
 def word_once(text: str, params: dict) -> tuple[bool, str]:
     """The prompt asks to include the keyword; "once" is only in the instruction id."""
     keyword = params.get("keyword")
@@ -410,17 +463,17 @@ def word_once(text: str, params: dict) -> tuple[bool, str]:
     return count >= 1, f"count={count} keyword={keyword!r}"
 
 
-@constraint("keywords:letter_frequency")
+@constraint(ifeval_ids.LETTER_FREQUENCY)
 def letter_frequency(text: str, params: dict) -> tuple[bool, str]:
     letter = params.get("letter")
     expected = params.get("let_frequency")
     if not (isinstance(letter, str) and len(letter) == 1 and isinstance(expected, int)):
         return False, "bad kwargs"
     actual = sum(1 for c in text.lower() if c == letter.lower())
-    return _with_relation(actual, params.get("let_relation", "at least"), expected, f"letter={letter}")
+    return _with_relation(actual, params.get("let_relation", DEFAULT_RELATION), expected, f"letter={letter}")
 
 
-@constraint("keywords:existence")
+@constraint(ifeval_ids.KEYWORD_EXISTENCE)
 def keyword_existence(text: str, params: dict) -> tuple[bool, str]:
     keywords = params.get("keywords", [])
     if not isinstance(keywords, list) or not all(isinstance(word, str) for word in keywords):
@@ -431,23 +484,23 @@ def keyword_existence(text: str, params: dict) -> tuple[bool, str]:
     return not missing, f"missing={missing}"
 
 
-@constraint("keywords:frequency")
+@constraint(ifeval_ids.KEYWORD_FREQUENCY)
 def keyword_frequency(text: str, params: dict) -> tuple[bool, str]:
     keyword = params.get("keyword")
     expected = params.get("frequency")
     if not isinstance(keyword, str) or not isinstance(expected, int):
         return False, "bad kwargs"
     actual = count_keyword(text, keyword)
-    return _with_relation(actual, params.get("relation", "at least"), expected, f"keyword={keyword!r}")
+    return _with_relation(actual, params.get("relation", DEFAULT_RELATION), expected, f"keyword={keyword!r}")
 
 
-@constraint("keywords:word_count_different_numbers")
+@constraint(ifeval_ids.WORD_COUNT_DIFFERENT_NUMBERS)
 def word_count_different_numbers(text: str, params: dict) -> tuple[bool, str]:
     """The prompt asks for the keyword N times and does not show the stored relation, so the count must be N."""
     return keyword_frequency(text, {**params, "relation": "exactly"})
 
 
-@constraint("keywords:keyword_specific_position")
+@constraint(ifeval_ids.KEYWORD_SPECIFIC_POSITION)
 def keyword_specific_position(text: str, params: dict) -> tuple[bool, str]:
     """The keyword must be the ``m``-th word of the ``n``-th sentence."""
     keyword = params.get("keyword")
@@ -468,7 +521,7 @@ def keyword_specific_position(text: str, params: dict) -> tuple[bool, str]:
     )
 
 
-@constraint("keywords:palindrome")
+@constraint(ifeval_ids.PALINDROME)
 def palindrome(text: str, params: dict) -> tuple[bool, str]:
     """The response must contain a word whose letters and digits, at least three and two different ones, read the same
     backward, or a phrase of consecutive words whose letters and digits, at least seven and three different ones, do,
@@ -491,7 +544,7 @@ def has_alphabet(letter: str) -> bool:
     return letter.isalpha() and not UNSPACED_LETTER.match(letter)
 
 
-@constraint("keywords:no_adjacent_consecutive")
+@constraint(ifeval_ids.NO_ADJACENT_CONSECUTIVE)
 def no_adjacent_consecutive(text: str, params: dict) -> tuple[bool, str]:
     """No two adjacent words may start with consecutive letters, in either order, as "apple banana" and "big apple" do.
 
@@ -507,7 +560,7 @@ def no_adjacent_consecutive(text: str, params: dict) -> tuple[bool, str]:
     return True, "no adjacent consecutive initials"
 
 
-@constraint("keywords:start_end")
+@constraint(ifeval_ids.START_END)
 def start_end(text: str, params: dict) -> tuple[bool, str]:
     """The response must start and end with the same word, with nothing after the last word."""
     stripped = text.strip()
@@ -528,7 +581,7 @@ def case_letters(text: str) -> list[str]:
     return [c for c in text if c.isalpha() and unicodedata.category(c) != "Lm"]
 
 
-@constraint("change_case:english_capital")
+@constraint(ifeval_ids.ENGLISH_CAPITAL)
 def english_capital(text: str, params: dict) -> tuple[bool, str]:
     """Only the letter case; the prompt also asks for English, which this check does not look at."""
     letters = case_letters(text)
@@ -538,7 +591,7 @@ def english_capital(text: str, params: dict) -> tuple[bool, str]:
     return passed, f"all_upper={passed}"
 
 
-@constraint("change_case:english_lowercase")
+@constraint(ifeval_ids.ENGLISH_LOWERCASE)
 def english_lowercase(text: str, params: dict) -> tuple[bool, str]:
     """Only the letter case; the prompt also asks for English, which this check does not look at."""
     letters = case_letters(text)
@@ -548,13 +601,13 @@ def english_lowercase(text: str, params: dict) -> tuple[bool, str]:
     return passed, f"all_lower={passed}"
 
 
-@constraint("change_case:capital_word_frequency")
+@constraint(ifeval_ids.CAPITAL_WORD_FREQUENCY)
 def capital_word_frequency(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("capital_frequency")
     if not isinstance(expected, int):
         return False, "missing capital_frequency"
     actual = sum(1 for w in words(text) if len(w) >= 2 and w.isupper())
-    return _with_relation(actual, params.get("capital_relation", "at least"), expected, "all_caps_words:")
+    return _with_relation(actual, params.get("capital_relation", DEFAULT_RELATION), expected, "all_caps_words:")
 
 
 # === punctuation ============================================================
@@ -565,21 +618,21 @@ def named_punctuation(text: str, name: str) -> list[str]:
     return sorted({c for c in text if unicodedata.category(c)[0] == "P" and name in unicodedata.name(c, "")})
 
 
-@constraint("punctuation:no_comma")
+@constraint(ifeval_ids.NO_COMMA)
 def no_comma(text: str, params: dict) -> tuple[bool, str]:
     """The prompt forbids any commas, so the fullwidth, ideographic and Arabic ones count too."""
     found = named_punctuation(text, "COMMA")
     return not found, f"commas={found}"
 
 
-@constraint("punctuation:punctuation_dot")
+@constraint(ifeval_ids.PUNCTUATION_DOT)
 def no_dot(text: str, params: dict) -> tuple[bool, str]:
     """IFEval semantics: the response must contain no dots at all, an ellipsis "…" included."""
     found = sorted({c for c in text if c in DOTS})
     return not found, f"dots={found}"
 
 
-@constraint("punctuation:punctuation_exclamation")
+@constraint(ifeval_ids.PUNCTUATION_EXCLAMATION)
 def no_exclamation(text: str, params: dict) -> tuple[bool, str]:
     """The prompt forbids exclamation marks, so the fullwidth and inverted ones count too."""
     found = named_punctuation(text, "EXCLAMATION")
@@ -589,7 +642,7 @@ def no_exclamation(text: str, params: dict) -> tuple[bool, str]:
 # === startend ===============================================================
 
 
-@constraint("startend:end_checker")
+@constraint(ifeval_ids.END_CHECKER)
 def end_checker(text: str, params: dict) -> tuple[bool, str]:
     """The response must end with the phrase, case ignored as in the postscript and section markers. The prompt
     forbids other words after it, so a closing quote, Markdown markup or an emoji may follow, as in
@@ -604,7 +657,7 @@ def end_checker(text: str, params: dict) -> tuple[bool, str]:
     return passed, f"ends_with={end_phrase!r}"
 
 
-@constraint("startend:quotation")
+@constraint(ifeval_ids.QUOTATION)
 def quotation(text: str, params: dict) -> tuple[bool, str]:
     """The whole response must be wrapped in double quotation marks, straight or typographic."""
     stripped = text.strip()
@@ -617,7 +670,7 @@ def quotation(text: str, params: dict) -> tuple[bool, str]:
 # === detectable_format ======================================================
 
 
-@constraint("detectable_format:number_bullet_lists")
+@constraint(ifeval_ids.NUMBER_BULLET_LISTS)
 def number_bullet_lists(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_bullets")
     if not isinstance(expected, int):
@@ -627,13 +680,13 @@ def number_bullet_lists(text: str, params: dict) -> tuple[bool, str]:
     return actual == expected, f"bullets={actual} expected={expected}"
 
 
-@constraint("detectable_format:title")
+@constraint(ifeval_ids.TITLE)
 def title(text: str, params: dict) -> tuple[bool, str]:
     found = bool(TITLE_MARKER.search(text))
     return found, f"has_title_marker={found}"
 
 
-@constraint("detectable_format:json_format")
+@constraint(ifeval_ids.JSON_FORMAT)
 def json_format(text: str, params: dict) -> tuple[bool, str]:
     stripped = text.strip()
     fence = JSON_FENCE.match(stripped)
@@ -646,13 +699,13 @@ def json_format(text: str, params: dict) -> tuple[bool, str]:
     return True, "json_parses"
 
 
-@constraint("detectable_format:multiple_sections")
+@constraint(ifeval_ids.MULTIPLE_SECTIONS)
 def multiple_sections(text: str, params: dict) -> tuple[bool, str]:
     """A section begins with the splitter and its number at the start of a line or a sentence, after
     optional Markdown markup or an opening quote; a mention inside a sentence is no marker."""
     expected = params.get("num_sections")
-    splitter = params.get("section_spliter") or params.get("section_splitter") or "Section"
-    if not isinstance(expected, int) or not isinstance(splitter, str):
+    splitter = section_splitter(params)
+    if not isinstance(expected, int) or splitter is None:
         return False, "bad kwargs"
     marker = re.compile(r"(?<![^\W_])" + re.escape(splitter) + r"\s*\d+", flags=re.IGNORECASE)
     markers = [found for found in marker.finditer(text) if starts_line_or_sentence(text, found.start())]
@@ -665,7 +718,7 @@ def multiple_sections(text: str, params: dict) -> tuple[bool, str]:
     return len(markers) == expected, f"sections={len(markers)} expected={expected} splitter={splitter!r}"
 
 
-@constraint("detectable_format:number_highlighted_sections")
+@constraint(ifeval_ids.NUMBER_HIGHLIGHTED_SECTIONS)
 def number_highlighted_sections(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_highlights")
     if not isinstance(expected, int):
@@ -685,7 +738,7 @@ def outside_spans(text: str, spans: list[re.Match]) -> str | None:
     return None
 
 
-@constraint("detectable_format:square_brackets")
+@constraint(ifeval_ids.SQUARE_BRACKETS)
 def square_brackets(text: str, params: dict) -> tuple[bool, str]:
     """Every word must sit in a bracket span with no whitespace; punctuation may stay outside: "[Hello], [world]"."""
     if not WORD.search(text):
@@ -720,7 +773,7 @@ def starts_unspaced_sentence(text: str, match: re.Match) -> bool:
     return not ("@" in address or "://" in address or address.lower().startswith("www."))
 
 
-@constraint("detectable_format:sentence_hyphens")
+@constraint(ifeval_ids.SENTENCE_HYPHENS)
 def sentence_hyphens(text: str, params: dict) -> tuple[bool, str]:
     """Sentences must be joined by hyphens with no whitespace between them, as in "One.-Two.". A line break is such
     whitespace, so a reply must stay on one line. Sentences that touch with nothing between them, as in "One.Two.",
@@ -744,7 +797,7 @@ def sentence_hyphens(text: str, params: dict) -> tuple[bool, str]:
     return True, "sentences joined by hyphens"
 
 
-@constraint("detectable_format:bigram_wrapping")
+@constraint(ifeval_ids.BIGRAM_WRAPPING)
 def bigram_wrapping(text: str, params: dict) -> tuple[bool, str]:
     """Every word must sit in a <<...>> span of two words. The last span of a line or a sentence may hold one, but
     spans of one word may not outnumber spans of two, so a reply with every word in its own span fails. Each Han or
@@ -773,7 +826,7 @@ def bigram_wrapping(text: str, params: dict) -> tuple[bool, str]:
     return True, "every bigram wrapped"
 
 
-@constraint("detectable_format:constrained_response")
+@constraint(ifeval_ids.CONSTRAINED_RESPONSE)
 def constrained_response(text: str, params: dict) -> tuple[bool, str]:
     """Without ``options``, the response must be one of IFEval's fixed answers; with them, it must name exactly one."""
     options = params.get("options")
@@ -793,7 +846,7 @@ def constrained_response(text: str, params: dict) -> tuple[bool, str]:
 # === detectable_content =====================================================
 
 
-@constraint("detectable_content:postscript")
+@constraint(ifeval_ids.POSTSCRIPT)
 def postscript(text: str, params: dict) -> tuple[bool, str]:
     marker = params.get("postscript_marker")
     if not isinstance(marker, str):
@@ -803,7 +856,7 @@ def postscript(text: str, params: dict) -> tuple[bool, str]:
     return found, f"has_postscript={marker!r}: {found}"
 
 
-@constraint("detectable_content:number_placeholders")
+@constraint(ifeval_ids.NUMBER_PLACEHOLDERS)
 def number_placeholders(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("num_placeholders")
     if not isinstance(expected, int):
@@ -815,13 +868,13 @@ def number_placeholders(text: str, params: dict) -> tuple[bool, str]:
 # === paragraphs =============================================================
 
 
-@constraint("paragraphs:paragraphs")
+@constraint(ifeval_ids.DIVIDED_PARAGRAPHS)
 def divided_paragraphs(text: str, params: dict) -> tuple[bool, str]:
     """Exactly two paragraphs, separated by the markdown divider ``***``."""
     return number_paragraphs(text, {"num_paragraphs": 2})
 
 
-@constraint("paragraphs:paragraphs2")
+@constraint(ifeval_ids.DIVIDED_PARAGRAPHS2)
 def divided_paragraphs2(text: str, params: dict) -> tuple[bool, str]:
     """Exactly two paragraphs, separated by blank lines."""
     found = paragraphs(text, PARAGRAPH_SEPARATOR)
@@ -831,7 +884,7 @@ def divided_paragraphs2(text: str, params: dict) -> tuple[bool, str]:
 # === first_word / last_word =================================================
 
 
-@constraint("first_word:first_word_answer")
+@constraint(ifeval_ids.FIRST_WORD_ANSWER)
 def first_word_answer(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("first_word")
     if not isinstance(expected, str):
@@ -841,7 +894,7 @@ def first_word_answer(text: str, params: dict) -> tuple[bool, str]:
     return starts_with_word(found, expected), f"first={actual!r} expected={expected!r}"
 
 
-@constraint("first_word:first_word_sent")
+@constraint(ifeval_ids.FIRST_WORD_SENT)
 def first_word_sent(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("first_word")
     if not isinstance(expected, str):
@@ -856,7 +909,7 @@ def first_word_sent(text: str, params: dict) -> tuple[bool, str]:
     return True, f"all {len(found)} sentences start with {expected!r}"
 
 
-@constraint("last_word:last_word_answer")
+@constraint(ifeval_ids.LAST_WORD_ANSWER)
 def last_word_answer(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("last_word")
     if not isinstance(expected, str):
@@ -866,7 +919,7 @@ def last_word_answer(text: str, params: dict) -> tuple[bool, str]:
     return ends_with_word(found, expected), f"last={actual!r} expected={expected!r}"
 
 
-@constraint("last_word:last_word_sent")
+@constraint(ifeval_ids.LAST_WORD_SENT)
 def last_word_sent(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("last_word")
     if not isinstance(expected, str):
@@ -884,7 +937,7 @@ def last_word_sent(text: str, params: dict) -> tuple[bool, str]:
 # === count ==================================================================
 
 
-@constraint("count:count_unique")
+@constraint(ifeval_ids.COUNT_UNIQUE)
 def count_unique(text: str, params: dict) -> tuple[bool, str]:
     """No word may appear twice, ignoring case and a trailing 's; in Chinese and Japanese, no letter may."""
     counts = Counter(word_key(w) for w in compared_words(text))
@@ -901,7 +954,7 @@ def single_keyword(value: object) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-@constraint("count:count_increment_word")
+@constraint(ifeval_ids.COUNT_INCREMENT_WORD)
 def count_increment_word(text: str, params: dict) -> tuple[bool, str]:
     """``keyword1`` must appear exactly once and ``keyword2`` exactly twice, as the prompt asks."""
     first = single_keyword(params.get("keyword1"))
@@ -912,7 +965,7 @@ def count_increment_word(text: str, params: dict) -> tuple[bool, str]:
     return counts == (1, 2), f"{first!r}={counts[0]} {second!r}={counts[1]} need 1 and 2"
 
 
-@constraint("count:lowercase_counting")
+@constraint(ifeval_ids.LOWERCASE_COUNTING)
 def lowercase_counting(text: str, params: dict) -> tuple[bool, str]:
     """No lowercase word may appear more than N times; a word with a capital letter, such as "The", is not counted."""
     expected = params.get("N")
@@ -923,7 +976,7 @@ def lowercase_counting(text: str, params: dict) -> tuple[bool, str]:
     return not repeated, f"most={max(counts.values(), default=0)} need<={expected} repeated={repeated[:5]}"
 
 
-@constraint("count:counting_composition")
+@constraint(ifeval_ids.COUNTING_COMPOSITION)
 def counting_composition(text: str, params: dict) -> tuple[bool, str]:
     """Three paragraphs between ``* * *`` dividers, each of n_sent sentences of n_words words."""
     expected_sentences = params.get("n_sent")
@@ -946,17 +999,17 @@ def counting_composition(text: str, params: dict) -> tuple[bool, str]:
 # === letters ================================================================
 
 
-@constraint("letters:letter_counting")
+@constraint(ifeval_ids.LETTER_COUNTING)
 def letter_counting(text: str, params: dict) -> tuple[bool, str]:
     """The prompt counts letters ("Answer with less than N letters"); letters of every script count."""
     expected = params.get("N")
     if not isinstance(expected, int):
         return False, "missing N"
     actual = sum(1 for c in text if c.isalpha())
-    return _with_relation(actual, params.get("relation", "at least"), expected, "letters:")
+    return _with_relation(actual, params.get("relation", DEFAULT_RELATION), expected, "letters:")
 
 
-@constraint("letters:letter_counting2")
+@constraint(ifeval_ids.LETTER_COUNTING2)
 def letter_counting2(text: str, params: dict) -> tuple[bool, str]:
     """Same params as ``keywords:letter_frequency``."""
     return letter_frequency(text, params)
@@ -965,7 +1018,7 @@ def letter_counting2(text: str, params: dict) -> tuple[bool, str]:
 # === language ===============================================================
 
 
-@constraint("language:response_language")
+@constraint(ifeval_ids.RESPONSE_LANGUAGE)
 def response_language(text: str, params: dict) -> tuple[bool, str]:
     """Approximate: one closed-class hint word is enough, or a share of non-ASCII for non-Latin scripts."""
     language = params.get("language")
@@ -981,7 +1034,7 @@ def response_language(text: str, params: dict) -> tuple[bool, str]:
     return passed, f"lang={language} non_ascii={non_ascii}"
 
 
-@constraint("harness:response_language")
+@constraint(ifeval_ids.HARNESS_RESPONSE_LANGUAGE)
 def harness_response_language(text: str, params: dict) -> tuple[bool, str]:
     """Grade harness language instructions with the grader image's seeded detector."""
     language = params.get("language")
@@ -1000,7 +1053,7 @@ def harness_response_language(text: str, params: dict) -> tuple[bool, str]:
 # === copy ===================================================================
 
 
-@constraint("copy:repeat_phrase")
+@constraint(ifeval_ids.REPEAT_PHRASE)
 def repeat_phrase(text: str, params: dict) -> tuple[bool, str]:
     """The phrase must appear exactly small_n times, each time with one word other than the first and last replaced."""
     phrase = params.get("phrase")
@@ -1035,8 +1088,8 @@ def separated_parts(text: str) -> list[str] | None:
     return [section.strip() for section in sections if WORD.search(section)]
 
 
-@constraint("copy:copy")
-@constraint("copy:copying_simple")
+@constraint(ifeval_ids.COPY)
+@constraint(ifeval_ids.COPYING_SIMPLE)
 def copy_request(text: str, params: dict) -> tuple[bool, str]:
     """The response must be the request alone, ignoring outer whitespace and case."""
     request = params.get("prompt_to_repeat")
@@ -1046,7 +1099,7 @@ def copy_request(text: str, params: dict) -> tuple[bool, str]:
     return passed, f"copied_request={passed}"
 
 
-@constraint("copy:copying_multiple")
+@constraint(ifeval_ids.COPYING_MULTIPLE)
 def copying_multiple(text: str, params: dict) -> tuple[bool, str]:
     """The response must be ``N`` copies of the request separated by six asterisks."""
     request = params.get("prompt_to_repeat")
@@ -1060,16 +1113,27 @@ def copying_multiple(text: str, params: dict) -> tuple[bool, str]:
     return len(parts) == copies == expected, f"parts={len(parts)} copies={copies} need={expected}"
 
 
-@constraint("new:copy_span_idx")
+def copied_span(params: dict) -> str | None:
+    """The span ``new:copy_span_idx`` asks for, or ``None`` when its parameters name no text."""
+    request, start, end = params.get("prompt_to_repeat"), params.get("n_start"), params.get("n_end")
+    if not isinstance(request, str) or not isinstance(start, int) or not isinstance(end, int):
+        return None
+    if not 0 <= start <= end < len(request):
+        return None
+    span = request[start : end + 1]
+    return span if span.strip() else None
+
+
+@constraint(ifeval_ids.COPY_SPAN_IDX)
 def copy_span_idx(text: str, params: dict) -> tuple[bool, str]:
     """The response must be ``prompt_to_repeat[n_start : n_end + 1]``, ignoring outer whitespace and case."""
     request = params.get("prompt_to_repeat")
     start = params.get("n_start")
     end = params.get("n_end")
-    if not isinstance(request, str) or not isinstance(start, int) or not isinstance(end, int):
-        return False, "bad kwargs"
-    span = request[start : end + 1]
-    if not 0 <= start <= end < len(request) or not span.strip():
+    span = copied_span(params)
+    if span is None:
+        if not isinstance(request, str) or not isinstance(start, int) or not isinstance(end, int):
+            return False, "bad kwargs"
         return False, f"characters {start} to {end} of the {len(request)}-character request hold no text"
     passed = copy_key(text) == copy_key(span)
     return passed, f"copied_span={passed}"
@@ -1078,7 +1142,7 @@ def copy_span_idx(text: str, params: dict) -> tuple[bool, str]:
 # === combination ============================================================
 
 
-@constraint("combination:two_responses")
+@constraint(ifeval_ids.TWO_RESPONSES)
 def two_responses(text: str, params: dict) -> tuple[bool, str]:
     parts = separated_parts(text)
     if parts is None:
@@ -1089,16 +1153,20 @@ def two_responses(text: str, params: dict) -> tuple[bool, str]:
 
 # Open-instruct descriptors with semantics that do not match an IFEval taxonomy check.
 def _open_instruct_relation(actual: int, relation: str, expected: int) -> tuple[bool, str]:
+    """Apply an open-instruct relation, keeping the detail wording those descriptors report."""
+    bounds = relation_bounds(relation, expected)
+    if bounds is None:
+        return False, f"unsupported relation: {relation}"
     if relation == "more than":
-        return actual > expected, f"actual={actual} > {expected}"
-    if relation == "around":
-        tolerance = max(round(expected * 0.1), 1)
-        return abs(actual - expected) <= tolerance, f"actual={actual} around={expected} tolerance={tolerance}"
-    result = compare(actual, relation, expected)
-    return result if result is not None else (False, f"unsupported relation: {relation}")
+        detail = f"actual={actual} > {expected}"
+    elif relation == "around":
+        detail = f"actual={actual} around={expected} tolerance={around_tolerance(expected)}"
+    else:
+        detail = f"actual={actual} rel={relation} n={expected}"
+    return bounds.accepts(actual), detail
 
 
-@constraint("open_instruct:keyword_frequency_relation")
+@constraint(ifeval_ids.OPEN_INSTRUCT_KEYWORD_FREQUENCY)
 def open_instruct_keyword_frequency_relation(text: str, params: dict) -> tuple[bool, str]:
     keywords = params.get("keyword_list")
     expected = params.get("N")
@@ -1112,7 +1180,7 @@ def open_instruct_keyword_frequency_relation(text: str, params: dict) -> tuple[b
     return passed, f"keyword_counts={counts} relation={relation} expected={expected}"
 
 
-@constraint("open_instruct:letter_frequency")
+@constraint(ifeval_ids.OPEN_INSTRUCT_LETTER_FREQUENCY)
 def open_instruct_letter_frequency(text: str, params: dict) -> tuple[bool, str]:
     """The prompt names a letter, "the letter h", so both cases count, as in ``keywords:letter_frequency``."""
     letter = params.get("letter")
@@ -1123,7 +1191,7 @@ def open_instruct_letter_frequency(text: str, params: dict) -> tuple[bool, str]:
     return actual == expected, f"letter={letter!r} actual={actual} expected={expected}"
 
 
-@constraint("open_instruct:paragraph_count")
+@constraint(ifeval_ids.OPEN_INSTRUCT_PARAGRAPH_COUNT)
 def open_instruct_paragraph_count(text: str, params: dict) -> tuple[bool, str]:
     """The prompt names the markdown divider ``* * *``, which ``***`` also spells."""
     expected = params.get("N")
@@ -1133,7 +1201,7 @@ def open_instruct_paragraph_count(text: str, params: dict) -> tuple[bool, str]:
     return len(parts) == expected, f"paragraphs={len(parts)} expected={expected}"
 
 
-@constraint("open_instruct:word_constraint")
+@constraint(ifeval_ids.OPEN_INSTRUCT_WORD_CONSTRAINT)
 def open_instruct_word_constraint(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("N")
     relation = params.get("quantifier")
@@ -1142,19 +1210,23 @@ def open_instruct_word_constraint(text: str, params: dict) -> tuple[bool, str]:
     return _open_instruct_relation(len(text.split()), relation, expected)
 
 
-@constraint("open_instruct:sentence_constraint")
+@constraint(ifeval_ids.OPEN_INSTRUCT_SENTENCE_CONSTRAINT)
 def open_instruct_sentence_constraint(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("N")
     relation = params.get("quantifier")
     if type(expected) is not int or not isinstance(relation, str):
         return False, "bad sentence count arguments"
     actual = len(sentences(text))
+    bounds = relation_bounds(relation, expected, around=AroundTolerance.SENTENCE)
+    if bounds is None:
+        return False, f"unsupported relation: {relation}"
     if relation == "around":
-        return abs(actual - expected) <= 1, f"sentences={actual} around={expected} tolerance=1"
+        tolerance = around_tolerance(expected, AroundTolerance.SENTENCE)
+        return bounds.accepts(actual), f"sentences={actual} around={expected} tolerance={tolerance}"
     return _open_instruct_relation(actual, relation, expected)
 
 
-@constraint("open_instruct:choice")
+@constraint(ifeval_ids.OPEN_INSTRUCT_CHOICE)
 def open_instruct_choice(text: str, params: dict) -> tuple[bool, str]:
     options = params.get("options")
     if not isinstance(options, list) or not options or not all(isinstance(option, str) and option for option in options):
@@ -1163,7 +1235,7 @@ def open_instruct_choice(text: str, params: dict) -> tuple[bool, str]:
     return passed, f"contains_choice={passed}"
 
 
-@constraint("open_instruct:repeat_prompt")
+@constraint(ifeval_ids.OPEN_INSTRUCT_REPEAT_PROMPT)
 def open_instruct_repeat_prompt(text: str, params: dict) -> tuple[bool, str]:
     """Grades RLVR-IFeval tasks prepared while the adapter mapped `validate_repeat_prompt` to this check."""
     prompt = params.get("original_prompt")
@@ -1173,7 +1245,7 @@ def open_instruct_repeat_prompt(text: str, params: dict) -> tuple[bool, str]:
     return passed, f"repeats_prompt={passed}"
 
 
-@constraint("combination:repeat_prompt")
+@constraint(ifeval_ids.REPEAT_PROMPT)
 def repeat_prompt(text: str, params: dict) -> tuple[bool, str]:
     """The source request excludes the instruction sentence that precedes it."""
     prompt = params.get("prompt_to_repeat")
@@ -1185,7 +1257,7 @@ def repeat_prompt(text: str, params: dict) -> tuple[bool, str]:
     return passed, f"repeats_prompt={passed}"
 
 
-@constraint("open_instruct:capital_words")
+@constraint(ifeval_ids.OPEN_INSTRUCT_CAPITAL_WORDS)
 def open_instruct_capital_words(text: str, params: dict) -> tuple[bool, str]:
     expected = params.get("N")
     relation = params.get("quantifier")
