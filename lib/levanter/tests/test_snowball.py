@@ -50,6 +50,7 @@ from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
+from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.paged_attention import _tpu_v3_available
 from levanter.layers.attention import AttentionMask
 from levanter.layers.rms_norm import RmsNormImplementation
@@ -362,7 +363,7 @@ def test_snowball_decode_can_force_grouped_ring():
             cfg = _tiny_config(moe_implementation="ring", moe_capacity_factor=1.0)
             inputs = jnp.arange(2 * cfg.hidden_dim, dtype=jnp.float32).reshape(2, 1, cfg.hidden_dim)
             valid = jnp.ones(2, dtype=jnp.bool_)
-            decode = jax.jit(SnowballMoEMLP.decode)
+            decode = jax.jit(lambda mlp, x, valid: mlp.decode(x, valid, return_routes=True))
 
             def run(config):
                 mlp = SnowballMoEMLP.init(config, key=random.key(17))
@@ -375,7 +376,9 @@ def test_snowball_decode_can_force_grouped_ring():
             automatic, selected = run(cfg)
             grouped, forced_selected = run(replace(cfg, decode_moe_implementation="ring"))
             assert selected and not forced_selected
-            np.testing.assert_allclose(automatic, grouped, rtol=1e-5, atol=1e-5)
+            assert automatic.routes is not None and grouped.routes is not None
+            np.testing.assert_array_equal(automatic.routes, grouped.routes)
+            np.testing.assert_allclose(automatic.output, grouped.output, rtol=1e-5, atol=1e-5)
 
 
 def _two_expert_mesh(devices: list[jax.Device]) -> Mesh:
@@ -1346,7 +1349,7 @@ def test_snowball_capacity_preserves_imbalanced_outputs_and_gradients():
                     np.asarray(grad.expert_mlp.w_up),
                     np.asarray(grad.expert_mlp.w_down),
                 ]
-                return training, np.asarray(decoded).reshape(inputs.shape)
+                return training, np.asarray(decoded.output).reshape(inputs.shape)
 
         reference, _ = run(1, None)
         for preserved, decoded in (run(2, None), run(2, 2)):
@@ -1604,6 +1607,7 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(prefill_width, n_g
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
 
 
+@pytest.mark.timeout(120)
 @pytest.mark.parametrize("split_cache", [False, True])
 def test_snowball_rollout_replays_exact_expert_routes(split_cache):
     cfg = _tiny_config(num_layers=2, sliding_window=4)
@@ -1628,6 +1632,10 @@ def test_snowball_rollout_replays_exact_expert_routes(split_cache):
         )
         request = _paged_generation_requests(n_generations=1)[0]
         result = engine.generate([request], capture_routes=True)
+        plain = engine.generate([request])
+        assert plain.expert_routes is None
+        assert plain.tokens == result.tokens
+        np.testing.assert_allclose(plain.logprobs, result.logprobs, atol=1e-5, rtol=0)
         assert result.expert_routes is not None and result.logprobs is not None
         routes = result.expert_routes[0]
         prompt = request.prompt_tokens
@@ -1662,6 +1670,77 @@ def test_snowball_learner_loss_replays_expert_routes():
 
     np.testing.assert_allclose(replayed, expected, atol=1e-6, rtol=0)
     assert np.max(np.abs(np.asarray(other - replayed))) > 1e-3
+
+
+@pytest.mark.parametrize("split_cache", [False, True], ids=["stacked", "split"])
+def test_snowball_paged_routes_match_full_forward(split_cache):
+    cfg = _tiny_config(num_layers=2, initializer_std=0.1)
+    position = Axis("position", 6)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        prompt = hax.named(jnp.asarray([3, 13, 7, 20, 21, 0], dtype=jnp.int32), position)
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        if split_cache:
+            model = model.with_split_decode_cache()
+        batch = PageBatchInfo(
+            slot_ids=hax.named(jnp.asarray([0]), "seq"),
+            page_indices=hax.named(jnp.asarray([[0, 1]]), ("seq", "page")),
+            seq_lens=hax.named(jnp.asarray([5]), "seq"),
+            cu_q_lens=hax.named(jnp.asarray([0, 5]), "seq"),
+            num_seqs=jnp.asarray(1),
+            new_token_dests=hax.named(jnp.asarray([0, 1, 2, 3, 4, -1]), position),
+            page_size=4,
+        )
+        cache = model.initial_cache(
+            PageTableSpec(num_pages=2, page_size=batch.page_size, max_seqs=1), dtype=jnp.float32
+        )
+        positions = hax.arange(position, dtype=jnp.int32)
+        plain = eqx.filter_jit(model.decode)(prompt, cache, batch, positions)
+        capturing = replace(model, return_routed_experts=True)
+        decode = eqx.filter_jit(capturing.decode)
+        full = decode(prompt, cache, batch, positions)
+        rows = hax.named(jnp.array([4, 1]), "sample")
+        selected = decode(prompt, cache, batch, positions, logit_positions=rows)
+        routes = full.routed_experts
+        selected_routes = selected.routed_experts
+        assert routes is not None and selected_routes is not None
+        token_valid = hax.named(routes.token_valid, position)
+        prepared = model.prepare_route_replay(routes.expert_ids, token_valid)
+        features, stats = model.activations_with_stats(prompt, token_valid)
+        expected_logits = hax.dot(features, model.get_lm_head(), axis=model.Embed)
+
+        # Extend the five-token prefill into the previously padded position.
+        step = replace(
+            batch,
+            is_decode=True,
+            seq_lens=hax.named(jnp.asarray([6]), "seq"),
+            cu_q_lens=hax.named(jnp.asarray([0, 1]), "seq"),
+            new_token_dests=hax.named(jnp.asarray([5]), "position"),
+        )
+        unrolled = decode if split_cache else eqx.filter_jit(capturing.with_unrolled_decode().decode)
+        last = unrolled(prompt["position", 5:], full.cache, step, positions["position", 5:])
+        _, expected_routes = model.activations_with_routes(prompt)
+
+    assert last.routed_experts is not None
+    np.testing.assert_array_equal(last.routed_experts.expert_ids, expected_routes[:, 0, 5:])
+    assert plain.routed_experts is None
+    for pages, expected in zip(jax.tree.leaves(plain.cache), jax.tree.leaves(full.cache), strict=True):
+        np.testing.assert_array_equal(pages, expected)
+    np.testing.assert_allclose(plain.logits.array, full.logits.array, atol=2e-5, rtol=2e-5)
+    valid = np.asarray(routes.token_valid)
+    np.testing.assert_array_equal(valid, [True, True, True, True, True, False])
+    np.testing.assert_array_equal(np.asarray(prepared.expert_ids)[:, valid], np.asarray(stats.routes)[:, 0, valid])
+    np.testing.assert_allclose(
+        np.asarray(full.logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
+    )
+    np.testing.assert_array_equal(selected_routes.token_valid, valid)
+    np.testing.assert_array_equal(
+        np.asarray(selected_routes.expert_ids)[:, valid], np.asarray(routes.expert_ids)[:, valid]
+    )
+    for pages, expected in zip(jax.tree.leaves(selected.cache), jax.tree.leaves(full.cache), strict=True):
+        np.testing.assert_array_equal(pages, expected)
+    np.testing.assert_allclose(
+        selected.logits.array, np.asarray(expected_logits.array)[rows.array], atol=2e-5, rtol=2e-5
+    )
 
 
 @pytest.mark.tpu

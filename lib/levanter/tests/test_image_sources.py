@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 from dataclasses import replace
 from functools import partial
@@ -432,7 +433,11 @@ def test_cache_skips_and_counts_rows_with_failed_http_images(
 ):
     Image.new("RGB", (4, 4), "red").save(tmp_path / "red.png")
     (tmp_path / "invalid.html").write_text("This response is not an image.")
-    caplog.set_level("INFO", logger="levanter.store.cache")
+    # Zephyr replaces the root handlers on first use. Capture directly and only once even on a warm worker.
+    cache_logger = logging.getLogger("levanter.store.cache")
+    caplog.set_level(logging.INFO, logger=cache_logger.name)
+    monkeypatch.setattr(cache_logger, "handlers", [caplog.handler])
+    monkeypatch.setattr(cache_logger, "propagate", False)
     monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: caption_processor)
     handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
@@ -466,8 +471,11 @@ def test_cache_skips_and_counts_rows_with_failed_http_images(
 
     assert asyncio.run(dataset.async_len()) == 1
     (row,) = asyncio.run(dataset.get_batch([0]))
-    expected_pixels = caption_processor.image_processor(images=Image.new("RGB", (4, 4), "red"), return_tensors="np")
-    np.testing.assert_array_equal(row["pixel_values"], expected_pixels["pixel_values"])
+    # The cache normalizes RGB bytes in FP32. A second processor call can round differently on ARM.
+    processor = caption_processor.image_processor
+    red = np.array([1, 0, 0], dtype=np.float32)
+    normalized = (red - np.asarray(processor.image_mean, np.float32)) / np.asarray(processor.image_std, np.float32)
+    np.testing.assert_array_equal(row["pixel_values"], np.broadcast_to(normalized[:, None, None], (1, 3, 4, 4)))
     counter_name = "levanter/rows_skipped_failed_image_download"
     counts = [
         counters[counter_name]
