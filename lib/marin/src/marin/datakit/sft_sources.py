@@ -3,10 +3,14 @@
 
 """Canonical registry of Datakit sources that retain structured conversations."""
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
 from types import MappingProxyType
+
+from finestore.rl.curation import SourceUse, huggingface_dataset_root, huggingface_dataset_url
+from finestore.rl.status_taxonomy import REASON_EXPLANATIONS, ExclusionReason
 
 from marin.datakit.chat_render import render_chat_step
 from marin.datakit.download.agenttrove import agenttrove_chat_normalize_steps
@@ -85,6 +89,278 @@ class DatakitChatSource:
     @property
     def normalize_steps(self) -> tuple[StepSpec, ...]:
         return (*self.chat_steps, self.rendered, self.normalized)
+
+
+SFT_RECEIPT_PREFIX = "s3://marin-us-east-02a/marin/datakit/sft-registration/"
+"""Where each registered source's receipt was written.
+
+A receipt is immutable evidence, so this records the location registration used
+rather than a runtime default; the registry cannot re-resolve it per cluster.
+"""
+
+_FULL_REVISION = re.compile(r"[0-9a-f]{40}")
+
+
+@cache
+def registered_source_pin(registry_source: str) -> tuple[str, str]:
+    """Return the Hugging Face repository and revision a registered source downloads.
+
+    The source's own download step owns the pin, so a registration cannot state a
+    revision the source no longer ingests.
+    """
+    pins: set[tuple[str, str]] = set()
+    pending, seen = [all_sft_sources()[registry_source].chat_normalized], set()
+    while pending:
+        step = pending.pop()
+        if id(step) in seen:
+            continue
+        seen.add(id(step))
+        if "hf_dataset_id" in step.hash_attrs:
+            pins.add((step.hash_attrs["hf_dataset_id"], step.hash_attrs["revision"]))
+        pending.extend(step.deps)
+    if len(pins) != 1:
+        raise ValueError(f"A registered SFT source downloads exactly one repository: {registry_source}")
+    return pins.pop()
+
+
+@dataclass(frozen=True)
+class SftRegistration:
+    """A completed Datakit SFT registration that admits a source variant for training.
+
+    The registry records what the receipt does not carry: the license the pinned
+    card states and the receipt's location. The training population, its token
+    count and the decontamination status come from the receipt, which is checked
+    against the revision the source downloads.
+    """
+
+    registry_source: str
+    license: str
+    receipt_uri: str
+
+    @property
+    def hf_repo(self) -> str:
+        return registered_source_pin(self.registry_source)[0]
+
+    @property
+    def revision(self) -> str:
+        return registered_source_pin(self.registry_source)[1]
+
+
+@dataclass(frozen=True)
+class ExcludedSftSource:
+    """An SFT candidate the source review excluded before registration.
+
+    The typed reason states the ruling, ``detail`` records the finding at the
+    pin, and ``evidence_url`` resolves to the pinned upstream page it was made
+    on, or to the dataset root when the review recorded only a short commit
+    abbreviation.
+    """
+
+    name: str
+    hf_repo: str
+    revision: str | None
+    exclusion_reason: ExclusionReason
+    detail: str
+    intended_use: SourceUse = SourceUse.TRAIN
+
+    @property
+    def evidence_url(self) -> str:
+        if self.revision is None:
+            return huggingface_dataset_root(self.hf_repo)
+        return huggingface_dataset_url(self.hf_repo, self.revision)
+
+
+# Registered SFT sources, each with the license its pinned card states and the
+# location of the registration receipt that admits it.
+SFT_REGISTRATIONS: Mapping[str, SftRegistration] = MappingProxyType(
+    {
+        registration.registry_source: registration
+        for registration in (
+            SftRegistration(
+                registry_source="strandset-rust",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}strandset-rust_682b3de7/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="ling-coder-sft-r-julia",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}ling-coder-sft-r-julia_d58074d8/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="codefeedback-filtered-instruction",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}codefeedback-filtered-instruction_091b0583/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="magicoder-oss-instruct",
+                license="MIT",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}magicoder-oss-instruct_9e102b43/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="mceval-instruct",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}mceval-instruct_db15e294/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="magicoder-oss-instruct-rust",
+                license="MIT",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}magicoder-oss-instruct-rust_296a4e06/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="rust-coder",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}rust-coder_028a21bb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="mceval-asm",
+                license="CC-BY-SA-4.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}mceval-asm_ce35e19f/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="csharp-code-review",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}csharp-code-review_186697cb/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="sonar-dsp-instructions",
+                license="MIT",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}sonar-dsp-instructions_0841b410/receipt.json",
+            ),
+            SftRegistration(
+                registry_source="matlab-questions-answers",
+                license="Apache-2.0",
+                receipt_uri=f"{SFT_RECEIPT_PREFIX}matlab-questions-answers_17f87f26/receipt.json",
+            ),
+        )
+    }
+)
+
+# SFT candidates the source review rejected before registration. A candidate's
+# ``revision`` stays None when the review recorded only a short commit
+# abbreviation, rather than publishing a pin the review never established.
+SFT_EXCLUSIONS: Mapping[str, ExcludedSftSource] = MappingProxyType(
+    {
+        excluded.name: excluded
+        for excluded in (
+            ExcludedSftSource(
+                name="smcleod/golang-coder",
+                hf_repo="smcleod/golang-coder",
+                revision="2269d63809631ea98609ecfb242d2671336bc4c1",
+                exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+                detail=(
+                    "The pinned MIT card covers an aggregate that includes "
+                    "google/code_x_glue_ct_code_to_text (C-UDA) rows, and no per-row license is recorded."
+                ),
+            ),
+            ExcludedSftSource(
+                name="open-r1/codeforces-submissions",
+                hf_repo="open-r1/codeforces-submissions",
+                revision=None,
+                exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+                detail=(
+                    "The card claims CC-BY-4.0 over 12.6M scraped Codeforces user submissions with no "
+                    "per-submission provenance. The review recorded the pin only as 07e7bf31."
+                ),
+            ),
+            ExcludedSftSource(
+                name="AmareshHebbar/leetcode-codegen-javascript",
+                hf_repo="AmareshHebbar/leetcode-codegen-javascript",
+                revision="4e7a738e0d8c384e89c2c7bf338113b931521111",
+                exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+                detail=(
+                    "The MIT claim covers solutions extracted from the third-party doocs/leetcode "
+                    "repository, which records no upstream license."
+                ),
+            ),
+            ExcludedSftSource(
+                name="HPC-Forran2Cpp/HPC_Fortran_CPP",
+                hf_repo="HPC-Forran2Cpp/HPC_Fortran_CPP",
+                revision="aa4ba8ec5240b20d4f60d25f13e7641777d2b548",
+                exclusion_reason=ExclusionReason.LICENSE_NOT_ESTABLISHED,
+                detail=(
+                    "The MIT claim covers republished NAS, DRB and Polybench benchmark sources whose "
+                    "licenses are not restated."
+                ),
+            ),
+            ExcludedSftSource(
+                name="codeparrot/xlcost-text-to-code",
+                hf_repo="codeparrot/xlcost-text-to-code",
+                revision="60c5c133f043a5cffe162f9de1c62b9d88f309cf",
+                exclusion_reason=ExclusionReason.PAYLOAD_NOT_FAITHFUL,
+                detail=(
+                    "The payload's ``code`` field holds whitespace-stripped token streams, so the "
+                    "source code cannot be restored faithfully."
+                ),
+            ),
+            ExcludedSftSource(
+                name="LLM4Binary/decompile-bench",
+                hf_repo="LLM4Binary/decompile-bench",
+                revision=None,
+                exclusion_reason=ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED,
+                detail=(
+                    "The payload is Hub ``.arrow`` shards, which the download and row-count contract "
+                    "does not read. The review recorded the pin only as 4b708c22."
+                ),
+            ),
+            ExcludedSftSource(
+                name="MCES10-Software/SwiftUI-Code-Examples",
+                hf_repo="MCES10-Software/SwiftUI-Code-Examples",
+                revision="cc488ff86ded229b4b30c9dc9b8073949818aa70",
+                exclusion_reason=ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED,
+                detail="The payload is CSV only.",
+            ),
+            ExcludedSftSource(
+                name="gauravsirola/sas_to_python_base_dataset",
+                hf_repo="gauravsirola/sas_to_python_base_dataset",
+                revision="17a132d9ae2cd907e300b75d0278903fd911c19c",
+                exclusion_reason=ExclusionReason.PAYLOAD_FORMAT_UNSUPPORTED,
+                detail="The payload is a 30-row CSV.",
+            ),
+            ExcludedSftSource(
+                name="ALEXJMATHEW/hydroacoustic-instruct-rahab",
+                hf_repo="ALEXJMATHEW/hydroacoustic-instruct-rahab",
+                revision="174153d1f75f3ef4d5701483cce20a4eb0d8a765",
+                exclusion_reason=ExclusionReason.PAYLOAD_NOT_FAITHFUL,
+                detail=(
+                    "Only 32 of 29,507 rows carry a fenced MATLAB block; the rest is generic "
+                    "multi-domain instruction data."
+                ),
+            ),
+        )
+    }
+)
+
+
+@cache
+def all_sft_registrations() -> dict[str, SftRegistration]:
+    """Return registered SFT sources keyed by registry source, checking their declarations."""
+    sources = all_sft_sources()
+    for name, registration in SFT_REGISTRATIONS.items():
+        if name not in sources:
+            raise ValueError(f"SFT registration names an unregistered source: {name}")
+        if registration.registry_source != name:
+            raise ValueError(f"SFT registration key differs from its source: {name}")
+        if _FULL_REVISION.fullmatch(registration.revision) is None:
+            raise ValueError(f"SFT registration requires an immutable revision: {name}")
+        if not registration.receipt_uri.startswith(SFT_RECEIPT_PREFIX):
+            raise ValueError(f"SFT registration receipt is outside the registry prefix: {name}")
+    return dict(SFT_REGISTRATIONS)
+
+
+@cache
+def excluded_sft_sources() -> dict[str, ExcludedSftSource]:
+    """Return excluded SFT candidates keyed by name, checking their evidence."""
+    admitted = {registration.hf_repo for registration in all_sft_registrations().values()}
+    for name, excluded in SFT_EXCLUSIONS.items():
+        if excluded.name != name:
+            raise ValueError(f"Excluded SFT source key differs from its name: {name}")
+        if excluded.hf_repo in admitted:
+            raise ValueError(f"Excluded SFT candidate is registered for training: {name}")
+        if excluded.exclusion_reason not in REASON_EXPLANATIONS:
+            raise ValueError(f"Excluded SFT source carries an unexplained reason: {name}")
+        if excluded.revision is not None and _FULL_REVISION.fullmatch(excluded.revision) is None:
+            raise ValueError(f"Excluded SFT source pins a partial revision: {name}")
+    return dict(SFT_EXCLUSIONS)
 
 
 _EXCLUDED_CHAT_SOURCES = frozenset(

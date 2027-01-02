@@ -6,14 +6,23 @@
 import json
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 import click
 from finestore.rl.curation import MAX_UNAVAILABLE_JUDGMENT_SHARE, CurationCatalog, JudgmentStatus, validate_items
 from finestore.rl.source_identity import canonical_source_id
+from marin.datakit.sft_sources import all_sft_registrations
 from marina.client import DEFAULT_MARINA_URL, AppletQuery, applet_query
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
+
+from infra.marina.apps.rl_data_catalog.sft_inventory import (
+    AtlasSftSource,
+    datakit_sft_inventory,
+    read_sft_receipts,
+    sft_inventory_digest,
+)
 
 MAX_BATCH_BYTES = 1_000_000
 PACKET_READ_BATCH = 512
@@ -74,18 +83,44 @@ def assessment_belongs_to_source(assessment_source_id: str, row_id: str) -> bool
     return canonical_source_id(assessment_source_id) == canonical_source_id(row_id)
 
 
-def load_catalog(catalog: CurationCatalog, query: AppletQuery) -> dict[str, Any]:
-    """Stage and validate a snapshot, then select it if the serving pointer is unchanged."""
+def load_is_current(
+    current: dict[str, Any] | None, *, catalog_root: str, snapshot_id: str, sft_inventory_sha256: str
+) -> bool:
+    """Whether the serving load already carries this catalog snapshot and SFT inventory."""
+    if current is None:
+        return False
+    return (current["catalog_root"], current["snapshot_id"], current["sft_inventory_sha256"]) == (
+        catalog_root,
+        snapshot_id,
+        sft_inventory_sha256,
+    )
+
+
+def load_catalog(
+    catalog: CurationCatalog, query: AppletQuery, *, sft_sources: Sequence[AtlasSftSource]
+) -> dict[str, Any]:
+    """Stage and validate a snapshot, then select it if the serving pointer is unchanged.
+
+    ``sft_sources`` is the Datakit SFT inventory the caller projects from its
+    decision registry. It joins the catalog's rows in the same load, and a change
+    to it alone selects a new load even when the curation snapshot is unchanged.
+    """
     started = time.monotonic()
     snapshot = catalog.current()
+    sft_digest = sft_inventory_digest(list(sft_sources))
     current = query(
         """
-        SELECT c.load_id, l.catalog_root, l.snapshot_id FROM atlas_current c
+        SELECT c.load_id, l.catalog_root, l.snapshot_id, l.sft_inventory_sha256 FROM atlas_current c
         JOIN atlas_loads l USING (load_id) WHERE c.name = 'latest'
     """,
         {},
     )["rows"]
-    if current and (current[0]["catalog_root"], current[0]["snapshot_id"]) == (catalog.root, snapshot.snapshot_id):
+    if load_is_current(
+        current[0] if current else None,
+        catalog_root=catalog.root,
+        snapshot_id=snapshot.snapshot_id,
+        sft_inventory_sha256=sft_digest,
+    ):
         return {"changed": False, "snapshot_id": snapshot.snapshot_id}
     expected_load_id = current[0]["load_id"] if current else None
     obsolete_load_ids = json.dumps([row["load_id"] for row in query("SELECT load_id FROM atlas_loads", {})["rows"]])
@@ -102,21 +137,27 @@ def load_catalog(catalog: CurationCatalog, query: AppletQuery) -> dict[str, Any]
 
     execute(
         """
-        INSERT INTO atlas_loads (load_id, catalog_root, snapshot_id, created_at)
-        VALUES (:load_id, :catalog_root, :snapshot_id, :created_at)
+        INSERT INTO atlas_loads (load_id, catalog_root, snapshot_id, created_at, sft_inventory_sha256)
+        VALUES (:load_id, :catalog_root, :snapshot_id, :created_at, :sft_inventory_sha256)
     """,
         {
             "load_id": load_id,
             "catalog_root": catalog.root,
             "snapshot_id": snapshot.snapshot_id,
             "created_at": snapshot.created_at,
+            "sft_inventory_sha256": sft_digest,
         },
     )
     sources = list(catalog.sources(snapshot.snapshot_id))
     if len(sources) != snapshot.source_count:
         raise ValueError("Catalog inventory does not cover its declared source count")
+    catalog_rows = [row.model_dump(mode="json", exclude={"snapshot_id"}) for row in sources]
+    sft_rows = [source.row() for source in sft_sources]
+    source_ids = [row["id"] for row in [*catalog_rows, *sft_rows]]
+    if len(set(source_ids)) != len(source_ids):
+        raise ValueError("Datakit SFT sources must not collide with catalog source IDs")
     metadata: dict[str, list[dict[str, Any]]] = {
-        "sources": [row.model_dump(mode="json", exclude={"snapshot_id"}) for row in sources],
+        "sources": [*catalog_rows, *sft_rows],
         "assessments": [],
         "populations": [],
         "items": [],
@@ -182,11 +223,17 @@ def load_catalog(catalog: CurationCatalog, query: AppletQuery) -> dict[str, Any]
         "changed": True,
         "load_id": load_id,
         "snapshot_id": snapshot.snapshot_id,
+        "sft_inventory_sha256": sft_digest,
         "counts": counts,
         **packet_sizes,
         "sql_requests": requests,
         "seconds": time.monotonic() - started,
     }
+
+
+def read_storage_bytes(uri: str) -> bytes:
+    """Read one pinned object from storage."""
+    return StoragePath(uri).read_bytes()
 
 
 @click.command(help=__doc__)
@@ -197,7 +244,16 @@ def load_catalog(catalog: CurationCatalog, query: AppletQuery) -> dict[str, Any]
 @click.option("--url", "service_url", default=DEFAULT_MARINA_URL, show_default=True)
 def main(catalog_root: str, applet_id: str, service_url: str) -> None:
     configure_coreweave_s3()
-    click.echo(json.dumps(load_catalog(CurationCatalog(catalog_root), applet_query(service_url, applet_id))))
+    receipts = read_sft_receipts(all_sft_registrations(), read_storage_bytes)
+    click.echo(
+        json.dumps(
+            load_catalog(
+                CurationCatalog(catalog_root),
+                applet_query(service_url, applet_id),
+                sft_sources=datakit_sft_inventory(receipts),
+            )
+        )
+    )
 
 
 if __name__ == "__main__":

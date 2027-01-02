@@ -4,7 +4,7 @@ const labels = {good: 'Good', some_issues: 'Some issues', bad: 'Bad', unknown: '
 const daytonaLabels = {safe: 'Safe', unsafe: 'Unsafe'};
 const useLabels = {train: 'Training', eval: 'Evaluation', unprocessed: 'Not processed'};
 const oracleValidationLabels = {executed: 'Oracle executed', verifier_executed: 'Verifier executed', skipped: 'Skipped'};
-const columns = [['display_name', 'Source'], ['examples', 'Examples'], ['use', 'Use'], ['quality', 'Quality'], ['independent', 'Independent QC'], ['daytona', 'Daytona safe'], ['area', 'Top curriculum area']];
+const columns = [['display_name', 'Source'], ['examples', 'Examples'], ['use', 'Use'], ['type', 'Type'], ['quality', 'Quality'], ['independent', 'Independent QC'], ['daytona', 'Daytona safe'], ['area', 'Top curriculum area']];
 const state = {sources: [], sort: 'examples', direction: -1, daytonaSnapshotLimit: null};
 
 function grade(row) {
@@ -12,7 +12,8 @@ function grade(row) {
 }
 function value(row, key) {
   if (key === 'examples') return row.coverage?.example_count;
-  if (key === 'use') return row.coverage?.intended_use || 'unprocessed';
+  if (key === 'use') return row.coverage?.intended_use || row.intended_use || 'unprocessed';
+  if (key === 'type') return row.type;
   if (key === 'quality') return grade(row);
   if (key === 'independent') return row.independent_qc?.verdict;
   if (key === 'daytona') return row.daytona_safety;
@@ -22,7 +23,7 @@ function value(row, key) {
 function filtered() {
   const search = $('search').value.trim().toLowerCase();
   return state.sources.filter(row => {
-    const matches = ['origin', 'quality', 'use'].every(key => $(key).value === 'all' || $(key).value === value(row, key));
+    const matches = ['origin', 'quality', 'use', 'type', 'status'].every(key => $(key).value === 'all' || $(key).value === value(row, key));
     const text = [row.display_name, row.name, row.dataset_id, row.family, ...(row.tags || [])].join(' ').toLowerCase();
     return matches && (!search || text.includes(search));
   }).sort((a, b) => {
@@ -65,7 +66,9 @@ function render() {
     } else {
       examples.title = row.coverage ? 'Converted examples before curation admission' : 'No processed examples in this release';
     }
-    const use = node('td', row.coverage && useLabels[row.coverage.intended_use] ? useLabels[row.coverage.intended_use] : '—', 'use-cell');
+    const intended = row.coverage?.intended_use || row.intended_use;
+    const use = node('td', intended && useLabels[intended] ? useLabels[intended] : '—', 'use-cell');
+    const type = node('td', row.type || '—');
     const quality = node('td');
     const badge = node('span', labels[grade(row)], `chip quality-${grade(row)}`);
     if (row.assessment.status === 'complete') {
@@ -85,7 +88,7 @@ function render() {
     } else independent.append(node('span', '—', 'muted'));
     const daytona = node('td');
     const daytonaState = row.daytona_safety;
-    if (!daytonaState || daytonaState === 'unassessed') {
+    if (!daytonaState || daytonaState === 'unassessed' || daytonaState === 'not_applicable') {
       daytona.append(node('span', '—', 'muted'));
     } else {
       const safe = daytonaState === 'safe';
@@ -101,7 +104,7 @@ function render() {
       anchor.title = `${number.format(row.coverage.top_area.instances)} examples in this area`;
       area.append(anchor);
     } else area.append(node('span', '—', 'muted'));
-    tr.append(name, examples, use, quality, independent, daytona, area); return tr;
+    tr.append(name, examples, use, type, quality, independent, daytona, area); return tr;
   }));
   $('empty').hidden = rows.length > 0;
   $('visible-count').textContent = `${number.format(rows.length)} of ${number.format(state.sources.length)} sources`;
@@ -109,10 +112,16 @@ function render() {
 function details(row) {
   $('detail-name').textContent = row.display_name; $('detail-notes').textContent = row.notes;
   const controls = row.curation?.verification;
+  const registration = row.sft_registration;
+  const claims = row.exclusion_claims || [];
   const fields = [
-    ['Catalog', row.origin], ['Status', row.status], ['Oracle validation', row.oracle_validation && (oracleValidationLabels[row.oracle_validation] ?? row.oracle_validation)], ['Converted examples', row.coverage?.example_count],
-    ['Use', useLabels[row.coverage?.intended_use]], ['Quality', labels[grade(row)]],
+    ['Catalog', row.origin], ['Status', row.status], ['Type', row.type],
+    ['Oracle validation', row.oracle_validation && (oracleValidationLabels[row.oracle_validation] ?? row.oracle_validation)], ['Converted examples', row.coverage?.example_count],
+    ['Use', useLabels[row.coverage?.intended_use ?? row.intended_use]], ['Quality', labels[grade(row)]],
     ['Independent QC', row.independent_qc ? `${labels[row.independent_qc.verdict]}: ${row.independent_qc.admitted === null ? `${row.independent_qc.reviewed} reviewed` : `${row.independent_qc.admitted} of ${row.independent_qc.reviewed} reviewed`} — ${row.independent_qc.method}` : null],
+    ['License', row.sft_license],
+    ['SFT registration', registration && `${number.format(registration.training_rows)} training of ${number.format(registration.chat_rows)} chat rows · ${number.format(registration.training_tokens)} training tokens (${registration.status})`],
+    ['Exclusion', claims.length ? claims.map(claim => `${claim.label}: ${claim.detail}`).join(' ') : null],
     ['Daytona safe', daytonaLabels[row.daytona_safety]],
     ['Top curriculum area', row.coverage?.top_area?.name],
     ['Input rows', row.task_count ?? 'not measured'], ['Source ID', row.id], ['Dataset revision', row.dataset_revision],
@@ -137,6 +146,10 @@ function details(row) {
   if (row.url?.startsWith('https://')) {
     const anchor = node('a', 'Original dataset ↗'); anchor.href = row.url; anchor.rel = 'noopener'; anchor.target = '_blank'; links.push(anchor);
   }
+  for (const claim of claims) {
+    const anchor = node('a', `${claim.label} evidence ↗`); anchor.href = claim.evidence_url;
+    anchor.rel = 'noopener'; anchor.target = '_blank'; links.push(anchor);
+  }
   $('detail-links').replaceChildren(...links); $('details').showModal();
 }
 async function load() {
@@ -155,7 +168,7 @@ async function load() {
 }
 function viewUrl() {
   const params = new URLSearchParams();
-  for (const id of ['search', 'origin', 'quality', 'use']) {
+  for (const id of ['search', 'origin', 'quality', 'use', 'type', 'status']) {
     const item = $(id).value.trim();
     if (item && item !== 'all') params.set(id, item);
   }
@@ -166,7 +179,7 @@ function viewUrl() {
 function readLocation() {
   const params = new URLSearchParams(location.hash.slice(1));
   $('filters').reset();
-  for (const id of ['search', 'origin', 'quality', 'use']) if (params.has(id)) $(id).value = params.get(id);
+  for (const id of ['search', 'origin', 'quality', 'use', 'type', 'status']) if (params.has(id)) $(id).value = params.get(id);
   state.sort = params.get('sort') || 'examples';
   state.direction = params.get('direction') === '1' ? 1 : -1;
 }
@@ -174,7 +187,7 @@ function update(replace = false) {
   history[replace ? 'replaceState' : 'pushState'](null, '', viewUrl());
   render();
 }
-for (const id of ['origin', 'quality', 'use']) $(id).addEventListener('change', () => update());
+for (const id of ['origin', 'quality', 'use', 'type', 'status']) $(id).addEventListener('change', () => update());
 $('filters').addEventListener('submit', event => event.preventDefault());
 $('search').addEventListener('input', () => update(true));
 $('close-details').addEventListener('click', () => $('details').close());

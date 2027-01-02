@@ -276,6 +276,7 @@ class SourceOrigin(StrEnum):
     ENVCOMMONS = "EnvCommons"
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
+    DATAKIT = "Datakit"
     LM_PROVERS = "lm-provers"
     IUT_VANGUARD = "IUTVanguard"
     REASONING_CORE = "reasoning-core"
@@ -283,9 +284,14 @@ class SourceOrigin(StrEnum):
     DEEPAUTONOMY = "DeepAutonomy"
 
 
+def huggingface_dataset_root(repo: str) -> str:
+    """The dataset page of one Hugging Face repository, without a revision pin."""
+    return f"https://huggingface.co/datasets/{repo}"
+
+
 def huggingface_dataset_url(repo: str, revision: str) -> str:
     """The canonical tree URL of one pinned Hugging Face dataset revision."""
-    return f"https://huggingface.co/datasets/{repo}/tree/{revision}"
+    return f"{huggingface_dataset_root(repo)}/tree/{revision}"
 
 
 class DatasetRelease(CatalogRecord):
