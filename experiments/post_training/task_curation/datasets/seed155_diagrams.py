@@ -34,6 +34,7 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
+from experiments.post_training.task_curation.datasets import seed155_alea_web_svg
 from experiments.post_training.task_curation.datasets import seed155_svg_figure as svg_figure
 from experiments.post_training.task_curation.datasets import seed155_svg_vl_judge as svg_vl_judge
 from experiments.post_training.task_curation.datasets.seed155_pin_release import (
@@ -201,10 +202,15 @@ def sources() -> list[RlDataSource]:
                 "Full upstream training split of alea-institute/alea-web-svg converted to canonical TaskSpecs"
                 " with the #155 repair and restored JSON answer contracts: 34,890 upstream rows, 34,876 published tasks,"
                 " 14 dropped (9 Atlas QC BAD rows and 5 content duplicates of QC BAD rows). Upstream pin"
-                " ['alea-institute/alea-web-svg@f09291b2fc865ffaab910faa1ca96d64dbd18d4d']. Private canonical"
+                f" ['alea-institute/alea-web-svg@{seed155_alea_web_svg.UPSTREAM_PIN}']. Private canonical"
                 " release"
                 " open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65@"
                 "de01e12395cebe12a64b6faab28e09174c353565."
+                " The 2026-12-31 repair restores the 1,858 prompts the publish dropped from every chat-framed"
+                " row (951 of them inside that day's QC sample),"
+                " states the numeric answer form the grader reads, aligns the SVG path comparison with the"
+                " drawing's spelling, and corrects the one judge reference that contradicted rounded-rect"
+                " geometry."
             ),
             "open-athena/seed155-alea-institute-alea-web-svg-repair-2fb25f65",
             "de01e12395cebe12a64b6faab28e09174c353565",
@@ -215,6 +221,8 @@ def sources() -> list[RlDataSource]:
             upstream_rows=34890,
             filter_reason=ReductionReason.QC_REJECTED_ROWS,
             manifest_subset_rows=20000,
+            release_version="2026.12.31.1",
+            read_task=seed155_alea_web_svg.read_task,
         ),
         _release(
             "ccore:ThreeJS-3D-Scenes-v2",

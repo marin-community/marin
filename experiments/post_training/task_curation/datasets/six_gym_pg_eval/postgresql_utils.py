@@ -16,6 +16,16 @@ from psycopg2 import OperationalError
 from psycopg2.pool import SimpleConnectionPool
 
 _postgresql_pools = {}
+MAX_RESULT_ROWS = 10_000
+
+
+class EvaluationUnavailable(RuntimeError):
+    """Infrastructure prevented the evaluator from producing a verdict."""
+
+
+class ResultLimitExceeded(EvaluationUnavailable):
+    """The evaluator could not read the complete SQL result within its row limit."""
+
 
 DEFAULT_DB_CONFIG = {
     "minconn": 3,
@@ -51,7 +61,6 @@ def perform_query_on_postgresql_databases(query, db_name, conn=None):
     Executes the given query on the specified database, returns (result, conn).
     Automatically commits if the query is recognized as a write operation.
     """
-    MAX_ROWS = 10000
     pool = _get_or_init_pool(db_name)
     need_to_put_back = False
 
@@ -77,9 +86,9 @@ def perform_query_on_postgresql_databases(query, db_name, conn=None):
         conn.commit()
 
         try:
-            rows = cursor.fetchmany(MAX_ROWS + 1)
-            if len(rows) > MAX_ROWS:
-                rows = rows[:MAX_ROWS]
+            rows = cursor.fetchmany(MAX_RESULT_ROWS + 1)
+            if len(rows) > MAX_RESULT_ROWS:
+                raise ResultLimitExceeded(f"SQL result exceeds {MAX_RESULT_ROWS:,} rows")
             result = rows
         except psycopg2.ProgrammingError:
             result = None
@@ -385,11 +394,9 @@ def execute_queries(queries, db_name, conn, logger=None, section_title=""):
             timeout_error = True
             break
 
-        except OperationalError as e:
-            # Operational errors (e.g., server not available, etc.)
-            logger.error(f"OperationalError executing query {i+1}: {e}")
-            execution_error = True
-            break
+        except (OperationalError, EvaluationUnavailable):
+            # An unavailable or incomplete result cannot be graded.
+            raise
 
         except psycopg2.Error as e:
             # Other psycopg2 errors (e.g., syntax errors, constraint violations)

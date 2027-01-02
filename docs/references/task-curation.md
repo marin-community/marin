@@ -332,6 +332,22 @@ release that embeds the maintained grader and retains only the rows whose
 official fix passed offline, and it refuses to publish a wave that did not reach
 every row.
 
+## Repaired published cohorts
+
+A source pinned to a published cohort carries its own copies of whatever it
+grades with, so a repaired converter or grader has to reach the row rather than
+the library. Two mechanisms keep that repair checkable without republishing the
+release. A source-specific `read_task` rewrites a row as it is read, and the
+rewrite verifies the pinned artifact before replacing it, so a moved pin fails
+instead of silently grading with different code; the
+[SystemVerilog declaration][systemverilog] installs its maintained testbench
+grader this way. `PrebuiltCohort.defect_keys` pins the rows an audit found
+ungradable: the importer drops them, counts them out of `expected_rows`, and
+refuses a cohort that no longer holds a pinned key. A declaration records each
+dropped key with a typed reason so the reduction is reviewable, and the
+[SystemVerilog defect registry][systemverilog-defects] is the audit behind its
+own drops.
+
 ## Sources without oracle solutions
 
 Some sources ship no oracle solution: every row has `has_solution` false, or its
@@ -622,6 +638,8 @@ image for its grader.
 [source-identity]: https://github.com/marin-community/marin/blob/main/lib/finestore/src/finestore/rl/source_identity.py
 [source]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/source.py
 [sealed]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/swe_rebench_v2/sealed.py
+[systemverilog]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/systemverilog_rl_12k.py
+[systemverilog-defects]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/systemverilog_rl_12k_defects.json
 [sources]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/sources.py
 [tool-calibration]: https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/scripts/calibrate_tool_judge.py
 [verification]: https://github.com/marin-community/marin/blob/main/lib/taskcompendium/src/taskcompendium/pipeline/README.md#verification-trials
