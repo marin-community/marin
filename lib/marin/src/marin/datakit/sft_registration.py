@@ -8,6 +8,7 @@ import json
 import sqlite3
 import tempfile
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -57,6 +58,10 @@ from marin.execution.step_status import StatusFile
 TRAINING_MANIFEST_FILENAME = "training-manifest.json"
 DOWNLOAD_SUFFIXES = SUPPORTED_EXTENSIONS
 _PARQUET_SHARDS = "*.parquet"
+# Chat rows tokenize in threads: the tokenizer releases the GIL, and a long proof takes long enough
+# that a single-threaded pass outlives the job's storage credentials.
+ENCODE_THREADS = 4
+ENCODE_BATCH_ROWS = 16
 _DECON_STAGES = (
     SftStage.EVAL_ITEMS,
     SftStage.DECON_KEYS,
@@ -566,24 +571,25 @@ def _audit_training(
                 0,
             ):
                 raise ValueError("SFT decontamination does not cover the complete normalized population")
-            for row in _rows(output.files):
-                original = db.execute("SELECT digest FROM chat WHERE id=?", (row["id"],)).fetchone()
-                mark = db.execute(
-                    "SELECT text.chat_id,marks.contaminated FROM text JOIN marks USING(id) WHERE id=?",
-                    (row["normalized_id"],),
-                ).fetchone()
-                if original != (_chat_digest(row),) or mark != (row["id"], 0):
-                    raise ValueError("SFT output changed an original chat or retained unmeasured/contaminated text")
-                encoded = _encode_chat(row, processor, template)
-                if not np.array_equal(encoded.input_ids, row["input_ids"]) or not np.array_equal(
-                    encoded.assistant_masks, row["assistant_masks"]
-                ):
-                    raise ValueError("SFT tokens or assistant masks differ from the pinned tokenizer/template")
-                db.execute("INSERT INTO selected VALUES (?,?)", (row["id"], encoded.encoding_sha256))
-                training_digest.update(json.dumps([row["id"], encoded.encoding_sha256]).encode() + b"\n")
-                count += 1
-                tokens += len(encoded.input_ids)
-                supervised += int(encoded.assistant_masks.sum())
+            with ThreadPoolExecutor(max_workers=ENCODE_THREADS) as pool:
+                audited = _encode_items(pool, ((row, None) for row in _rows(output.files)), processor, template)
+                for (row, _), encoded in audited:
+                    original = db.execute("SELECT digest FROM chat WHERE id=?", (row["id"],)).fetchone()
+                    mark = db.execute(
+                        "SELECT text.chat_id,marks.contaminated FROM text JOIN marks USING(id) WHERE id=?",
+                        (row["normalized_id"],),
+                    ).fetchone()
+                    if original != (_chat_digest(row),) or mark != (row["id"], 0):
+                        raise ValueError("SFT output changed an original chat or retained unmeasured/contaminated text")
+                    if not np.array_equal(encoded.input_ids, row["input_ids"]) or not np.array_equal(
+                        encoded.assistant_masks, row["assistant_masks"]
+                    ):
+                        raise ValueError("SFT tokens or assistant masks differ from the pinned tokenizer/template")
+                    db.execute("INSERT INTO selected VALUES (?,?)", (row["id"], encoded.encoding_sha256))
+                    training_digest.update(json.dumps([row["id"], encoded.encoding_sha256]).encode() + b"\n")
+                    count += 1
+                    tokens += len(encoded.input_ids)
+                    supervised += int(encoded.assistant_masks.sum())
             dropped, duplicate_dropped = _audit_dropped_rows(
                 db, _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData), processor, template
             )
@@ -777,6 +783,29 @@ def _append_training_batch(
     return writer
 
 
+def _encode_items(
+    pool: ThreadPoolExecutor,
+    items: Iterable[tuple[dict[str, Any], Any]],
+    processor: ChatProcessor,
+    template: str,
+    batch_rows: int = ENCODE_BATCH_ROWS,
+) -> Iterator[tuple[tuple[dict[str, Any], Any], EncodedChat]]:
+    """Encode ``(row, payload)`` items in batches, yielding each item with its encoding in input order."""
+    batch: list[tuple[dict[str, Any], Any]] = []
+
+    def flush() -> Iterator[tuple[tuple[dict[str, Any], Any], EncodedChat]]:
+        encodings = list(pool.map(lambda item: _encode_chat(item[0], processor, template), batch))
+        yield from zip(batch, encodings, strict=True)
+
+    for item in items:
+        batch.append(item)
+        if len(batch) >= batch_rows:
+            yield from flush()
+            batch = []
+    if batch:
+        yield from flush()
+
+
 def _write_selected_training(
     config: SftPreparationInput, datasets_by_stage: dict[SftStage, SftFileManifest], destination: StoragePath
 ) -> int:
@@ -799,7 +828,8 @@ def _write_selected_training(
             )
             writer = None
             batch = []
-            try:
+
+            def clean_rows():
                 for row in _rows(datasets_by_stage[SftStage.CHAT].files):
                     mark = db.execute(
                         "SELECT texts.id,marks.contaminated FROM texts LEFT JOIN marks USING(id) WHERE chat_id=?",
@@ -811,23 +841,27 @@ def _write_selected_training(
                         raise ValueError("SFT preparation has a missing decontamination mark")
                     if mark[1]:
                         continue
-                    encoded = _encode_chat(row, processor, template)
-                    if db.execute("SELECT 1 FROM encodings WHERE digest=?", (encoded.encoding_sha256,)).fetchone():
-                        continue
-                    db.execute("INSERT INTO encodings VALUES (?)", (encoded.encoding_sha256,))
-                    batch.append(
-                        {
-                            **row,
-                            "normalized_id": mark[0],
-                            "input_ids": encoded.input_ids.tolist(),
-                            "assistant_masks": encoded.assistant_masks.tolist(),
-                        }
-                    )
-                    selected_count += 1
-                    if len(batch) == 256:
+                    yield row, mark[0]
+
+            try:
+                with ThreadPoolExecutor(max_workers=ENCODE_THREADS) as pool:
+                    for (row, normalized_id), encoded in _encode_items(pool, clean_rows(), processor, template):
+                        if db.execute("SELECT 1 FROM encodings WHERE digest=?", (encoded.encoding_sha256,)).fetchone():
+                            continue
+                        db.execute("INSERT INTO encodings VALUES (?)", (encoded.encoding_sha256,))
+                        batch.append(
+                            {
+                                **row,
+                                "normalized_id": normalized_id,
+                                "input_ids": encoded.input_ids.tolist(),
+                                "assistant_masks": encoded.assistant_masks.tolist(),
+                            }
+                        )
+                        selected_count += 1
+                        if len(batch) == 256:
+                            writer = _append_training_batch(writer, stream, batch, schema)
+                    if batch:
                         writer = _append_training_batch(writer, stream, batch, schema)
-                if batch:
-                    writer = _append_training_batch(writer, stream, batch, schema)
             finally:
                 if writer is not None:
                     writer.close()
