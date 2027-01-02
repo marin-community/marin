@@ -1,0 +1,1257 @@
+{
+  "consumer_inputs": {
+    "Evalchemy:simpleqa": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Evalchemy:simpleqa",
+        "dataset_id": "basicv8vc/SimpleQA",
+        "dataset_revision": "e319282ab125c3dbd0c7fd00be2e4dd54e7e8f94",
+        "task_specs_sha256": "672b8d112a4e7ff39622b9366a851927caf4c97efbeee12b8f390c82fa00af15",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 4326,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 4326
+        }
+      },
+      "consumer_decision": null
+    },
+    "Evalchemy:simpleqa-mini": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Evalchemy:simpleqa-mini",
+        "dataset_id": "basicv8vc/SimpleQA",
+        "dataset_revision": "e319282ab125c3dbd0c7fd00be2e4dd54e7e8f94",
+        "task_specs_sha256": "2354b94ffabf2e3ad92beef208ad31d40d941d567416e7596c7f4f4f7265c4e3",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 500,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 500
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:laion__exp_rpt_taco-v2": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:laion__exp_rpt_taco-v2",
+        "dataset_id": "open-athena/taco-laion-ede8bc2f-oracle-filter-20261114-v1",
+        "dataset_revision": "77909f8c8049f881c0b6d33f536347eec88bbc4b",
+        "task_specs_sha256": "be8ff4439a5774c3df71b28abb653887118ff97a0d56db6456ef1eed79d3b47a",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 5063,
+        "failed_tasks": 5063,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 5063
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 5063
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2",
+        "dataset_id": "open-athena/nl2bash-cleaned-85b437bd-oracle-filter-20261114-v1",
+        "dataset_revision": "780889d966a2913b2e70b0a35a32b11740f31c01",
+        "task_specs_sha256": "6740ba4fbebe499054e905ca43249bc91b2a29e7bb91fb6147c685008226d735",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1422,
+        "failed_tasks": 1422,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 1422
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 1422
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:laion__nemotron-gym-safety-v3": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:laion__nemotron-gym-safety-v3",
+        "dataset_id": "open-athena/task-trove-laion-nemotron-gym-safety-v3-f51d465c-retained-20261116-v1",
+        "dataset_revision": "9d1671022cee888859ae613ce125ab78cdce1fbd",
+        "task_specs_sha256": "251b54d039268a2a85cca287fba652d7e317480123938cdbedb1d5ec40bb6a38",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 89066,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 89066
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:laion__nemotron-gym-knowledge-openqa-v4": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:laion__nemotron-gym-knowledge-openqa-v4",
+        "dataset_id": "open-athena/task-trove-laion-nemotron-gym-knowledge-openqa-v4-308a6e22-retained-20261116-v1",
+        "dataset_revision": "97c65e928600f3251352ff67e3cdad5da7e70523",
+        "task_specs_sha256": "ad0bd75c109eaacabbb3dfa282d4302af7d5a8d781c41902e95e5ae2aac07e38",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 122357,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 122357
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:laion__nemotron-gym-science-so-openq-v3": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:laion__nemotron-gym-science-so-openq-v3",
+        "dataset_id": "open-athena/task-trove-laion-nemotron-gym-science-so-openq-v3-c1a06aab-retained-20261116-v1",
+        "dataset_revision": "cb5150519069e2b4f24dc987f45d8f72a9d8a566",
+        "task_specs_sha256": "21e85b137de8bfc74c793e37631f96c88c88493df5b7370433cdf6db771a0eec",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 150644,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 150644
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:laion__nemotron-gym-multichallenge-advanced-v4",
+        "dataset_id": "open-athena/task-trove-laion-nemotron-gym-multichallenge-advanced-v-185e593b-retained-20261116-v1",
+        "dataset_revision": "815ba090a64195fddf65b46ad8d906e21691eca2",
+        "task_specs_sha256": "617600d3e91d23747206196270d7ad171dd5fbaef1ebc2c318d173f0fedb592d",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1068,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 1068
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/SWE-Gym/SWE-Gym": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/SWE-Gym/SWE-Gym",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-agent-swe-pivot-single-s-04b49f98-retained-20261113-v1",
+        "dataset_revision": "5213fe5132ae8a2d548fce5224fe3530bc23c03b",
+        "task_specs_sha256": "f16545b03bb754c995d8f9247e57d60cf830f3cb4d00ca1a2b14fa05e8039a75",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 496,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 496
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/nebius/SWE-rebench-V2": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_mopd/agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent/nebius/SWE-rebench-V2",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-agent-swe-pivot-single-s-c82c21c7-retained-20261113-v1",
+        "dataset_revision": "4fac18c420496b79ae685db55d1bf577661c3eb5",
+        "task_specs_sha256": "e5cc79fff0c9322c0fd5a3b635d4136f3c10e42cbd7ca54bd89a6020bfe531be",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1840,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 1840
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_abstention": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_abstention",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-ultra-sft-step3200-abste-f8b6719c-retained-20261113-v1",
+        "dataset_revision": "c370a53be3f94b841e4d42c3ac704f40de914efc",
+        "task_specs_sha256": "e7f960164f13a2eaade15fdb15b0b4303a5b5e88b71674a70e2a4f72ff23e68c",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2299,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 2299
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_instruction_following": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_instruction_following",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-ultra-sft-step3200-instr-ca5c0fe9-retained-20261116-v1",
+        "dataset_revision": "b9af11e658996aa3ba9164af9e43eceb687a72b5",
+        "task_specs_sha256": "4ade3bf7c51756999795a9743547749eff7921d4e22ce169a14e690634dc11f9",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 10409,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 10409
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_jailbreak": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_jailbreak",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-ultra-sft-step3200-jailb-24bcf489-retained-20261113-v1",
+        "dataset_revision": "d8ccaddb782540e0d47d21979c6d5c872a283829",
+        "task_specs_sha256": "2306b6d97ce7af909801604491bb1a3094bc1fc2cca38937b8542be1f62164cc",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1121,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 1121
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_tir": {
+      "consumer_requirements": [
+        "tool_provider"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_math_tir",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-ultra-sft-step3200-math-49907deb-retained-20261113-v1",
+        "dataset_revision": "58788dfb8bcf550cdbf671f3a79f45072bd5f7d4",
+        "task_specs_sha256": "f54f2a571884f08262078998fd337a11e24fd1ad2bffad732cfe9605f51b094b",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 5790,
+        "failed_tasks": 5790,
+        "failures": {
+          "CONSUMER_TOOL_UNREGISTERED": 5790
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "tool_provider": 5790
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_multichallenge_len40k": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_multichallenge_len40k",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-ultra-sft-step3200-multi-880000d8-retained-20261113-v1",
+        "dataset_revision": "9d6809b3eb420ac17fda833301833868e815a6a8",
+        "task_specs_sha256": "1a332c92725f2af2bd62d4bb94f277e840aa6a8585250c6b90273fc542a5e5e0",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1184,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 1184
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_toolcall_schema": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_mopd/ultra_sft_step3200_toolcall_schema",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-mopd-ultra-sft-step3200-toolc-8380bd8d-retained-20261113-v1",
+        "dataset_revision": "4a5a5c5767f67a5f9e383e2be351088acac4f780",
+        "task_specs_sha256": "08a05362f7578f492c6c36cb43f87b708ee29bdaf504c0083ef0e3681cb98f74",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2264,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 2264
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/language_mixing_hs3_ultra_genrm_fmt": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/language_mixing_hs3_ultra_genrm_fmt",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-language-mixing-hs3-ult-3543235c-retained-20261113-v1",
+        "dataset_revision": "a1e25bae044f96f89b9ff64c0c3bb42d8fd6c569",
+        "task_specs_sha256": "d078e162505a25b1d0c6a1d4b966deca4dc440efb2f03968ddb0e17d9a6e3982",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 4599,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 4599
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_abstention": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_abstention",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-abst-e337b8da-retained-20261113-v1",
+        "dataset_revision": "53156b631c6fca7bca1a5693ea18d95936881b22",
+        "task_specs_sha256": "8616bc2c46852a484cdeb2311f8c6978ef132f9dddb14f577c4c098ac03c8a6f",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2299,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 2299
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_instruction_following": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_instruction_following",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-inst-c40988ec-retained-20261116-v1",
+        "dataset_revision": "460eb6ad0fc7fe41bf9a817ee52e75652d19515b",
+        "task_specs_sha256": "c7689115850760f3adfb8989d8ee13aaf367634658cae509687291c197cf60b2",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 11828,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 11828
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_jailbreak": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_jailbreak",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-jail-abb8e2df-retained-20261113-v1",
+        "dataset_revision": "899f77568c704d9566b1096fa6e61d80a2ae3937",
+        "task_specs_sha256": "dd32cfdee627542d5e1c41e76606abc051649e90025b7e2f27a7907e4020bbc3",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1121,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 1121
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir": {
+      "consumer_requirements": [
+        "tool_provider"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_math_tir",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-math-cd9cbcbc-retained-20261113-v1",
+        "dataset_revision": "67aedfe8fbf07c229c650fad4231d710fd533264",
+        "task_specs_sha256": "e6a66616b156b8d6fb055ef2a295e58bce908c2be1a200a8b4c921edcc04062d",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 5790,
+        "failed_tasks": 5790,
+        "failures": {
+          "CONSUMER_TOOL_UNREGISTERED": 5790
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "tool_provider": 5790
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_multichallenge_len40k": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_multichallenge_len40k",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-mult-ffee8901-retained-20261113-v1",
+        "dataset_revision": "d9413e7871b01a6c1ba18f5cc3aa3e298b85476c",
+        "task_specs_sha256": "b351741e37f53ba37d7350ca67f670ffd4737a129729ef488b8ed8892d75384d",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1184,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 1184
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-swe-f13b621a-retained-20261113-v1",
+        "dataset_revision": "9513d0693219e0b64552aa66a455ffe8a02d55f9",
+        "task_specs_sha256": "7bbfd2fa33630d449fb8b927df7f884adf545c22f72b962682128ce4792ffb05",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 502,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 502
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-swe-dadb8d84-retained-20261113-v1",
+        "dataset_revision": "94f9b6ba1d9321da9ce2c71223d9c488670c5c37",
+        "task_specs_sha256": "d6776dab0ee7f2a5c23b20f5112d48147249ec6b9092fc8c5b5da184397f00cb",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2016,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 2016
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_tau_pivot": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_tau_pivot",
+        "dataset_id": "open-athena/tau-pivot-rlvr1-taskcompendium-20261113",
+        "dataset_revision": "1c274f93ce0dde4b2697108f5242ecdeb80f4092",
+        "task_specs_sha256": "f77bd92bba70123ac72f2ba814e688e37178591865c116aabc9d76bea0714065",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 20035,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 20035
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_toolcall_schema": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_toolcall_schema",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-tool-a81e18bc-retained-20261113-v1",
+        "dataset_revision": "f60c55a31f8594d730cb3ebf0452e15649451dc4",
+        "task_specs_sha256": "b65f2dc20f346d0a5fb0597303216e460e16bc91b3177e0a235940a90441fb60",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2879,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 2879
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/language_mixing_hs3_ultra_genrm_fmt": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/language_mixing_hs3_ultra_genrm_fmt",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-language-mixing-hs3-ult-2432d731-retained-20261113-v1",
+        "dataset_revision": "4460ab0d74fa0a88179a593b90f3071cb68e7c7d",
+        "task_specs_sha256": "03b6d903e5be9a1b03742d446b99e0787253bd84904b89cae62829e438ece656",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 4566,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 4566
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_abstention": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_abstention",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-ultra-sft-step3200-abst-70ba04b2-retained-20261113-v1",
+        "dataset_revision": "0d22e0bfff07a835d5d5f9819c13e10695bacc68",
+        "task_specs_sha256": "5e8db4e82491e871a37b8091075acc73ea261f3ba7201be714570374d4b9d578",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2299,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 2299
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_instruction_following": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_instruction_following",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-ultra-sft-step3200-inst-e325790a-retained-20261116-v1",
+        "dataset_revision": "b714f4f176f207b72ac14161fcb256701a963e12",
+        "task_specs_sha256": "28e1b9df7323667584c75940589145cc22280122e4d59c29be7311da0f8709c0",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 10409,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 10409
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_jailbreak": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_jailbreak",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-ultra-sft-step3200-jail-ce00a4a2-retained-20261113-v1",
+        "dataset_revision": "11b739ff62ca9550041be46c08db95855a4ea6b5",
+        "task_specs_sha256": "26d335c2da2a7de20c7f946f72c73e06dda9f82c3dcaa90152ceeea90aeed5d2",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1121,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 1121
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir": {
+      "consumer_requirements": [
+        "tool_provider"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_math_tir",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-ultra-sft-step3200-math-5d445c0f-retained-20261113-v1",
+        "dataset_revision": "05bf78e253069fe041f7b0b51a2e94f49905c0dd",
+        "task_specs_sha256": "9e565e562b5eb3b09e9c8995b1907a81f8d1dddb6f7ac0972b93e1812089812c",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 5790,
+        "failed_tasks": 5790,
+        "failures": {
+          "CONSUMER_TOOL_UNREGISTERED": 5790
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "tool_provider": 5790
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_multichallenge_len40k": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_multichallenge_len40k",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-ultra-sft-step3200-mult-6d1481e0-retained-20261113-v1",
+        "dataset_revision": "b41bd6a505fcb3c48203f0f6a1bcbf04ee4b9991",
+        "task_specs_sha256": "82b573bbd82710bfad75a452e50fe82cfb83f4b9176ac575ff3feaa34e44465a",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1184,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 1184
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/SWE-Gym/SWE-Gym",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-ultra-sft-step3200-swe-472bc3c6-retained-20261113-v1",
+        "dataset_revision": "5846f671af0c8d50731251bd240bf94c404a3e1c",
+        "task_specs_sha256": "edc575891af13a0cb13e8a32bb09cfdde73d81324295a4db1cd82dbede674777",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 502,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 502
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-ultra-sft-step3200-swe-aceb95ea-retained-20261113-v1",
+        "dataset_revision": "813142924ae8ea9dfe54c3072012f18e209be32c",
+        "task_specs_sha256": "b50d3b7b305dd0414dd690e31e4edc5bdbe0fecb81fd3eeba764d2c27e7c0ced",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2016,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 2016
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_tau_pivot": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_tau_pivot",
+        "dataset_id": "open-athena/tau-pivot-rlvr2-taskcompendium-20261113",
+        "dataset_revision": "b290f14c7cda51bd398b6964e184f2cb83b11f66",
+        "task_specs_sha256": "118beb3f9d51c863b2ee7f166aceef8666077b5d49b9d3394323fb89a994b679",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 20035,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 20035
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_toolcall_schema": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nemotron:nemotron_ultra_rlvr2/ultra_sft_step3200_toolcall_schema",
+        "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr2-ultra-sft-step3200-tool-4af876a3-retained-20261113-v1",
+        "dataset_revision": "bb8052bb05631c6c58b95d94f85de241d1f97f89",
+        "task_specs_sha256": "73c5f994398062ac8651e20abd6c83fff732704089a934414aed7371b26a0ae1",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2264,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 2264
+        }
+      },
+      "consumer_decision": null
+    },
+    "AllenAI:Dolci-Think-SFT-Clean-v2/precise-if": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "AllenAI:Dolci-Think-SFT-Clean-v2/precise-if",
+        "dataset_id": "open-athena/allenai-dolci-think-sft-clean-v2-precise-if-37ed6d9f-retained-20261125-b-dolci-v1",
+        "dataset_revision": "3705ff47972eef44df33e4c160e7329b72af6021",
+        "task_specs_sha256": "8dd3bc455ddf3d2b42b536bbeca7e845012ac6998a51b236f3b22bacfbc301ff",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 132151,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/dolci-precise-if/2026.11.25.1/consumer-binding-v1/audit/37ed6d9f3f256779930c.json",
+        "requirements": {
+          "custom_judge": 132151
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nvidia:Nemotron-RL-InverseIFEval-v1": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nvidia:Nemotron-RL-InverseIFEval-v1",
+        "dataset_id": "open-athena/nvidia-nemotron-rl-inverseifeval-v1-f11aeae5-retained-20261125-b-inverse-v1",
+        "dataset_revision": "bd070ec13a632a8fa4da24cdb68e633e3787c710",
+        "task_specs_sha256": "b02f7c0ddedb17a195f2680fcd0a9bb70e0c3b51a15dbdb4341bbcc363858e03",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1000,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/nemotron-inverse-ifeval/2026.11.25.1/consumer-binding-v1/audit/f11aeae59629313f7475.json",
+        "requirements": {
+          "custom_judge": 1000
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nvidia:Nemotron-RL-QA-Abstention-v1": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nvidia:Nemotron-RL-QA-Abstention-v1",
+        "dataset_id": "open-athena/nvidia-nemotron-rl-qa-abstention-v1-ad3ef71a-retained-20261126-b-qa-abstention-v1",
+        "dataset_revision": "1f430a90e017d97c89689b07e63e98a95a25dcb5",
+        "task_specs_sha256": "f5b2610abf52904348d892053e7669cff12a683fe166d602ca8e9496825c7f29",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 3150,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/qa-abstention/2026.11.26.1/consumer-binding-v1/audit/ad3ef71a0a2d7c5b0cb3.json",
+        "requirements": {
+          "custom_judge": 3150
+        }
+      },
+      "consumer_decision": null
+    },
+    "Yatin:Edge-Agent-Reasoning-WebSearch-260K": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "Yatin:Edge-Agent-Reasoning-WebSearch-260K",
+        "dataset_id": "open-athena/yatin-edge-agent-reasoning-websearch-260k-22100917-retained-20261126-b-edge-v1",
+        "dataset_revision": "35e3503813686e787b5e45db9647cb10222fa32c",
+        "task_specs_sha256": "e3563b8bf3e15c8f00ce393852de3e89f1d7d8453ccbf8b98beb81e21c1c4609",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 260293,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/edge-websearch/2026.11.26.1/consumer-binding-v1/audit/22100917203f2a036bbe.json",
+        "requirements": {
+          "custom_judge": 260293
+        }
+      },
+      "consumer_decision": null
+    },
+    "ScienceOne:S1-DeepResearch-15k": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "ScienceOne:S1-DeepResearch-15k",
+        "dataset_id": "open-athena/scienceone-s1-deepresearch-15k-1d9a44f7-retained-20261126-b-s1-v1",
+        "dataset_revision": "93e8e029301fbfc3fb70ba47b6405d66e9c9e613",
+        "task_specs_sha256": "637d3b061d4be4f96ab468d017fdc047b87a9a716bd4a8465e8c3c888d08670e",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 14999,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/s1-deepresearch/2026.11.26.1/consumer-binding-v1/audit/1d9a44f71d5945db15f3.json",
+        "requirements": {
+          "custom_judge": 14999
+        }
+      },
+      "consumer_decision": null
+    },
+    "SynthLabs:Big-Math-RL-Verified": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "SynthLabs:Big-Math-RL-Verified",
+        "dataset_id": "open-athena/synthlabs-big-math-rl-verified-e85c52ce-retained-20261127-b-big-math-v1",
+        "dataset_revision": "74e24a22f5a5458ceace7915e4a511ee3996a79f",
+        "task_specs_sha256": "a25ef0a4ff4bf7343ee83e58630e58e3290baa7a6f5b10d654e7909c5e85290f",
+        "runtime_commit": "f26f6059d043191a89cf76ecdba41090d8ddff4d",
+        "checked_tasks": 239611,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/big-math/2026.11.27.1/consumer-binding-v1/audit/e85c52ceae00d6f0ec8f.json",
+        "requirements": {
+          "custom_judge": 239611
+        }
+      },
+      "consumer_decision": null
+    },
+    "Nvidia:Nemotron-RL-agent-workplace_assistant": {
+      "consumer_runtime_commit": "e4e00aaa24c46ddc9f63db11e06e55655df73e2c",
+      "consumer_requirements": [
+        "tool_provider"
+      ],
+      "consumer_receipt": {
+        "source_id": "Nvidia:Nemotron-RL-agent-workplace_assistant",
+        "dataset_id": "open-athena/nemotron-workplace-prepared-images-20261125-b-v1",
+        "dataset_revision": "9c2dd9bac71f0c37dc4a5dd0525c4280636b44cd",
+        "task_specs_sha256": "baf9ff3e9e54d3641cef640b5ed01f0cd0fe1356bff8c4c68a7cde60f8708219",
+        "runtime_commit": "e4e00aaa24c46ddc9f63db11e06e55655df73e2c",
+        "checked_tasks": 1064,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/nemotron-workplace/2026.11.23.1/prepared-image-census-consumer-v2/consumer-audit/48d94a9585dc0853c212.json",
+        "requirements": {
+          "tool_provider": 1064
+        }
+      },
+      "consumer_decision": null
+    },
+    "OpenResearcher:OpenResearcher-Dataset": {
+      "consumer_requirements": [
+        "custom_judge",
+        "tool_provider"
+      ],
+      "consumer_receipt": {
+        "source_id": "OpenResearcher:OpenResearcher-Dataset",
+        "dataset_id": "open-athena/openresearcher-openresearcher-dataset-8d7d09e1-retained-20261116-b-v1",
+        "dataset_revision": "5bee39eb26e0fae3e797d9523ac1b8012f5b95a3",
+        "task_specs_sha256": "4b12e9039840a80e51e3b20a769300ba03448b937b521509ee563ba4f7345c7f",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 283,
+        "failed_tasks": 283,
+        "failures": {
+          "CONSUMER_TOOL_UNREGISTERED": 283
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 283,
+          "tool_provider": 283
+        }
+      },
+      "consumer_decision": null
+    },
+    "FWeindel:validated-tasks/mimo_v1": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "FWeindel:validated-tasks/mimo_v1",
+        "dataset_id": "open-athena/fweindel-validated-tasks-mimo-v1-local-images-20261122-b-v1",
+        "dataset_revision": "9efbd74114d232e5d3607af847c75418a1a798d8",
+        "task_specs_sha256": "68eb433d8678142985976688d4bdbdceb5b9bbf3b4170c752f5dd92c97d880a5",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 2509,
+        "failed_tasks": 2509,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 2509
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/20261122-r39-admissions-refresh-v1/backend/receipt.json",
+        "requirements": {
+          "execution": 2509
+        }
+      },
+      "consumer_decision": {
+        "source_id": "FWeindel:validated-tasks/mimo_v1",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "task_specs_sha256": "68eb433d8678142985976688d4bdbdceb5b9bbf3b4170c752f5dd92c97d880a5",
+        "reason": "CONSUMER_EXECUTION_UNSUPPORTED",
+        "status": "Pending",
+        "user_ruling": "Coordinator ruling 2026-11-23 (r39): MiMo stays Pending and is not admitted in r39; it ships with the six admitted sources. Basis: the frozen-population backend survey receipt s3://marin-us-east-02a/marin/rl-data/atlas/preview-release/20261122-r39-admissions-refresh-v1/backend/receipt.json (sha256 c6c67d44eec1f02c3e881d1dc3a7f3c3a2717ce32cd2e10217175ca358b1b277, git revision 4689abce0ed241fe31b57d585db3308a3f62d365, basis converted_spec_census) measured every production backend unsupported on all 2,509 census tasks: 2,501 daytona-assigned tasks fail with 'Unresolved Docker build context must be built and pinned before execution', 8 tasks require the local backend, and the grader role is absent on all 2,509. The r39 catalog load blocked admission on exactly this finding. The consumer receipt staged beside this decision records the same frozen population (task_specs_sha256 68eb433d...) with the survey as its evidence. Repair plan (backend-repair dispatch, retyped under the r40 stage taxonomy after r39): (1) build and pin the grader Docker build contexts for the 2,501 daytona-assigned tasks; (2) reconcile the 8 local-only tasks with the daytona deployment tier; (3) declare the grader environment. Until the repair lands, the source queues as Admission pending."
+      }
+    },
+    "TaskTrove:tasktrove-taco-built-image": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-taco-built-image",
+        "dataset_id": "open-athena/taco-built-084a8cc3-oracle-filter-20261114-v1",
+        "dataset_revision": "8ffd075257ae0dc529ba702387ec64f668d9fe21",
+        "task_specs_sha256": "022151e16e8ed6974d52a8e114df64c7e99b25969d3556ee6552869692b37f8e",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 5065,
+        "failed_tasks": 5065,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 5065
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 5065
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1",
+        "dataset_id": "open-athena/unitsyn-large-rebuilt-228cc082-oracle-filter-20261114-v1",
+        "dataset_revision": "443caaf3a83c8f3de3706fe5851a13c625be60fe",
+        "task_specs_sha256": "b0f5df60a7fec9a7752889e9f8fb66e8446dacae3645f4789bc61b8286ab0674",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 4951,
+        "failed_tasks": 4951,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 4951
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 4951
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:tasktrove-safety-qa": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-safety-qa",
+        "dataset_id": "open-athena/campaign-release-tasktrove-safety-qa-5f6ab15c-retained-20261116-v1",
+        "dataset_revision": "9da661b792767f41ed5b224b281035f62e4fba6a",
+        "task_specs_sha256": "0132dd1aa78aa2f1007f1a9fb165b87d1eb2a08622d1cd2fcb249312136e641b",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 44939,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 44939
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:tasktrove-knowledge-openqa-qa": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-knowledge-openqa-qa",
+        "dataset_id": "open-athena/campaign-release-tasktrove-knowledge-openqa-qa-2b5961f4-retained-20261116-v1",
+        "dataset_revision": "9d3fbb17806c98a9d6c4299807ab586f3620cad9",
+        "task_specs_sha256": "93377fa2a6d3c4cd8503302aa9bfe1a282ba19530982083ee356ffe831b12308",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 122314,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 122314
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:tasktrove-science-openqa-qa": {
+      "consumer_requirements": [
+        "custom_judge"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:tasktrove-science-openqa-qa",
+        "dataset_id": "open-athena/campaign-release-tasktrove-science-openqa-qa-3c4aa6a7-retained-20261116-v1",
+        "dataset_revision": "0494a8d2c57f5ccd8d4ae7ef7307c44305df1209",
+        "task_specs_sha256": "f145a9d35365dd22787116f8d97c51ea5aa81c6f62d71677ebce1cb4747ae064",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 150644,
+        "failed_tasks": 0,
+        "failures": {},
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "custom_judge": 150644
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:laion__exp_rpt_crosscodeeval-python-v2": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:laion__exp_rpt_crosscodeeval-python-v2",
+        "dataset_id": "open-athena/crosscode-python-b3fb68e4-oracle-filter-20261114-v1",
+        "dataset_revision": "5c1270d7d2ec851e65d360e8efe752c556fe14ea",
+        "task_specs_sha256": "d2be0bcd4d4015862364676e122441c3cdf6661e666e2d9a6d94c88ce05c9cdb",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 500,
+        "failed_tasks": 500,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 500
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 500
+        }
+      },
+      "consumer_decision": null
+    },
+    "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118": {
+      "consumer_requirements": [
+        "execution"
+      ],
+      "consumer_receipt": {
+        "source_id": "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@repaired-20261118",
+        "dataset_id": "open-athena/atlas-repair-pymethods-20261118-oracle-filter-v1",
+        "dataset_revision": "3699e8ea33bda5774a045db8a25f09aa878628a8",
+        "task_specs_sha256": "d37145420f2513b07a71c1cc9738fe5cab602fd59dc2b782c1043387fdccaaa2",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 3754,
+        "failed_tasks": 3754,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 3754
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 3754
+        }
+      },
+      "consumer_decision": null
+    },
+    "PrimeIntellect:PrimeIntellect/Multi-SWE-RL-Verified": {
+      "consumer_requirements": [
+        "execution",
+        "verifier_allocation"
+      ],
+      "consumer_receipt": {
+        "source_id": "PrimeIntellect:PrimeIntellect/Multi-SWE-RL-Verified",
+        "dataset_id": "open-athena/atlas-oracle-d1db546524910beec34d-20261117of1",
+        "dataset_revision": "01e2027f9d1dd8ec6703ec615febcc9f503e342e",
+        "task_specs_sha256": "bb1e11fc05d7fa80d82b4e651d046aac0f357cb5ce8e5421a82bc7d03e41cd64",
+        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
+        "checked_tasks": 1130,
+        "failed_tasks": 12,
+        "failures": {
+          "CONSUMER_EXECUTION_UNSUPPORTED": 12
+        },
+        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
+        "requirements": {
+          "execution": 12,
+          "verifier_allocation": 1130
+        }
+      },
+      "consumer_decision": null
+    }
+  },
+  "reason_explanations": {
+    "license-ban": {
+      "label": "License ban",
+      "meaning": "The pinned upstream or publisher license is banned for training use.",
+      "clears": "A license receipt the ban registry accepts, with the registry updated off the ban list."
+    },
+    "license-missing": {
+      "label": "License missing",
+      "meaning": "No license declaration exists in the pinned upstream primary evidence.",
+      "clears": "A recorded permissive grant or license receipt established at the pin."
+    },
+    "not-rl-task-data": {
+      "label": "Not RL task data",
+      "meaning": "The upstream provides no RL task data; it ships harness code or trajectories only.",
+      "clears": "A republished upstream that contains usable RL task data."
+    },
+    "oracle-filtration-retained-zero": {
+      "label": "Oracle filtration retained zero",
+      "meaning": "Oracle filtration over the full population admitted zero tasks.",
+      "clears": "A republished conversion whose filtration admits more than zero tasks, with a publication-seal receipt."
+    },
+    "static-retention-zero": {
+      "label": "Static retention zero",
+      "meaning": "Every task carries a verified typed static blocker, so the no-oracle retained count is zero.",
+      "clears": "A census at the current pin whose static audit retains >0 tasks after the blocker contracts are qualified."
+    },
+    "actor-census-missing": {
+      "label": "Actor census missing",
+      "meaning": "No actor census evidence exists for the source at all.",
+      "clears": "The QUICK actor-census receipt bound at the current pin."
+    },
+    "actor-census-stale": {
+      "label": "Actor census stale",
+      "meaning": "The actor census measured a different dataset pin or converter than the configured input.",
+      "clears": "A re-measured census receipt at the current dataset pin and converter version."
+    },
+    "retained-population-empty": {
+      "label": "Retained population empty",
+      "meaning": "The retained population at the current pin is empty.",
+      "clears": "A nonempty retained population at the current pin."
+    },
+    "grading-census-incomplete": {
+      "label": "Grading census incomplete",
+      "meaning": "The grading census does not cover the complete retained population.",
+      "clears": "A grading census receipt covering every retained task."
+    },
+    "measurement-receipts-incomplete": {
+      "label": "Measurement receipts incomplete",
+      "meaning": "The source's measurement receipt chain does not exist at its declared release pin.",
+      "clears": "The measurement chain seals at the declared pin through atlas-repair."
+    },
+    "grading-census-counts-incomplete": {
+      "label": "Grading census counts incomplete",
+      "meaning": "The grading census's typed counts do not sum to the retained population.",
+      "clears": "A grading census receipt whose required, declared, status and reason counts cover the population."
+    },
+    "grader-missing": {
+      "label": "Grader missing",
+      "meaning": "Admitted tasks lack runnable graders.",
+      "clears": "A grading census receipt with zero missing-grader tasks."
+    },
+    "lexical-receipt-missing": {
+      "label": "Lexical receipt missing",
+      "meaning": "Evaluation use lacks a measured lexical receipt at the current dataset pin.",
+      "clears": "A lexical receipt measured at the current pin for the declared use."
+    },
+    "lexical-remediation-required": {
+      "label": "Lexical remediation required",
+      "meaning": "Training use lacks a clean or remediated private-release receipt at the current pin.",
+      "clears": "A remediated private-release decontamination receipt bound to the current pin."
+    },
+    "oversight-missing": {
+      "label": "Oversight missing",
+      "meaning": "No oversight evidence exists at all: neither a QUICK conversion receipt nor a SAMPLE or FULL review receipt with recorded verification.",
+      "clears": "A QUICK conversion receipt, or a SAMPLE or FULL review receipt with recorded verification."
+    },
+    "not-taskspec-converted": {
+      "label": "Not TaskSpec converted",
+      "meaning": "The source's admitted population carries no verified TaskSpec conversion receipt for its admitted revision: its declared shape is not an executable TaskSpec population, so the RL runtime cannot serve it.",
+      "clears": "A verified TaskSpec conversion receipt covering the admitted revision \u2014 the conversion census bound at the admitted pin with the declared TaskSpec shape \u2014 produced by the required conversion stage."
+    },
+    "agentic-task-format-missing": {
+      "label": "Agentic task format missing",
+      "meaning": "An agentic source declares no accepted task format.",
+      "clears": "A declared TaskSpec task format (or grandfathered registration)."
+    },
+    "snapshot-identity-missing": {
+      "label": "Snapshot identity missing",
+      "meaning": "No production snapshot identity measurement exists.",
+      "clears": "The snapshot identity measurement receipt at the current pin."
+    },
+    "delivery-contract-missing": {
+      "label": "Delivery contract missing",
+      "meaning": "Current-definition controls found tasks without their own declared oracle execution or answer-delivery contract.",
+      "clears": "Declare the source-owned delivery contracts through atlas-repair and pass current-definition oracle/noop qualification."
+    },
+    "execution-requirement-missing": {
+      "label": "Execution requirement missing",
+      "meaning": "No execution-requirement measurement exists for the population.",
+      "clears": "The execution-requirement measurement receipt."
+    },
+    "consumer-rejected": {
+      "label": "Consumer rejected",
+      "meaning": "A current source-specific user ruling excludes the population for its measured consumer failure.",
+      "clears": "A current population and runtime receipt clearing the recorded failure and the ruling."
+    },
+    "recipe-drift": {
+      "label": "Grader recipe drift",
+      "meaning": "Current-definition re-verification failed or changed the sealed graded outcome.",
+      "clears": "Passing controls or static audit under the current recipe, followed by the normal re-admission chain."
+    },
+    "grader-defect": {
+      "label": "Grader defect",
+      "meaning": "A recorded grader or oracle defect makes the population's reward untrustworthy.",
+      "clears": "A republished grader that passes the recorded defect check."
+    },
+    "contamination-risk": {
+      "label": "Contamination risk",
+      "meaning": "A known canary or contamination exposure is present in the source.",
+      "clears": "A decontamination receipt that removes the recorded exposure."
+    },
+    "duplicate-of-source": {
+      "label": "Duplicate",
+      "meaning": "The population duplicates another admitted source's population.",
+      "clears": "A distinct-population ruling recorded against the other source."
+    },
+    "unspecified-legacy": {
+      "label": "Needs ruling",
+      "meaning": "A legacy exclusion tag with no recoverable typed reason; transitional.",
+      "clears": "A user ruling recorded as a typed reason; this reason must not persist."
+    },
+    "environment-artifact-missing": {
+      "label": "Environment artifact missing",
+      "meaning": "A declared environment artifact does not exist in any region.",
+      "clears": "Rebuilding the artifact in-region and binding its receipt; exclusion applies only when it is unrebuildable."
+    },
+    "no-supported-backend": {
+      "label": "No supported backend",
+      "meaning": "No available backend can run the population's contracts, per the backend survey's per-source capabilities.",
+      "clears": "A backend survey recording supported execution for at least one backend at the current pin."
+    },
+    "grader-judge-unavailable": {
+      "label": "Judge unavailable",
+      "meaning": "The population's judge route is unqualified: no judge-model tier or judge API qualifies.",
+      "clears": "Re-pinning to a JUDGE_TIERS tier through private remediation and running that version; exclusion applies only when no tier qualifies."
+    },
+    "invalid-reference": {
+      "label": "Invalid reference",
+      "meaning": "The population references an expected target that does not exist in its frozen sample.",
+      "clears": "A faithfully repaired private remediation version whose references resolve."
+    },
+    "third-party-credentials-required": {
+      "label": "Third-party credentials required",
+      "meaning": "Tasks call live third-party services whose credentials are not provisioned.",
+      "clears": "An approved credential-provisioning design tracked in #12082 and a qualifier run with fixture credentials bound only to owned verifier/service jobs."
+    }
+  }
+}
