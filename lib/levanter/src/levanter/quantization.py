@@ -115,13 +115,24 @@ class Fp8DotGeneralOp(CustomGradientAccumulation):
 
     def accumulate(self, other: Self) -> Self:
         # Every microbatch starts from the same persisted state, so its scale values and the rolled
-        # history tail match. Keep the latest copy and reduce the new amax entry across microbatches.
+        # history tail match. Keep the latest active copy and reduce the new amax entry across microbatches.
         return dataclasses.replace(
-            other,
+            self.apply_overwrite(other),
             input_amax_history=jnp.maximum(self.input_amax_history, other.input_amax_history),
             output_grad_amax_history=jnp.maximum(self.output_grad_amax_history, other.output_grad_amax_history),
             kernel_amax_history=jnp.maximum(self.kernel_amax_history, other.kernel_amax_history),
         )
+
+    def apply_overwrite(self, other: Self) -> Self:
+        """Keep state for layers whose FP8 operation was unused in this gradient."""
+        # AD returns all zeros for an unused operation. Even with zero inputs and
+        # cotangents an active operation carries positive scales. The last axis
+        # holds metadata, with independent stacked layers on the leading axes.
+        unused = functools.reduce(
+            jnp.logical_and,
+            (jnp.all(value == 0, axis=-1, keepdims=True) for value in jax.tree.leaves(other)),
+        )
+        return jax.tree.map(lambda prior, value: jnp.where(unused, prior, value), self, other)
 
 
 class Int8DotGeneralOp(CustomGradientAccumulation):
