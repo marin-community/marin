@@ -17,14 +17,13 @@ from skyrl_train.utils.algorithm_registry import AdvantageEstimatorRegistry
 
 from skyrl_train.config.rollout_validation import EntrypointOperation
 from tests.cpu.tiny_training.experiment import TinyGenerateExp, run_tiny_training, run_with_exp
-from tests.cpu.tiny_training.rows import exact_task, write_rows as write_rows_file
+from tests.cpu.tiny_training.rows import count_task, write_rows as write_rows_file
 
 FAST_STEPS = 10
 LEARNING_STEPS = 40
-"""Steps the learning canary runs. Counting is graded 0/1, so the pass rate needs more
-samples than the mechanics tests before a group mixes successes and failures."""
+"""Steps the learning canary runs, so the mean eval score has room to move."""
 LEARNING_MARGIN = 0.15
-"""Required rise in the mean eval score (train and held-out), in units of pass rate."""
+"""Required rise in the mean eval score across train and held-out evaluations."""
 RUN_TIMEOUT_SECONDS = 600
 
 
@@ -37,7 +36,7 @@ def write_rows(path: Path, ns: list[int], source: str, repeats: int = 1) -> Path
     rows = []
     for index in range(repeats):
         for n in ns:
-            rows.append(exact_task(PROMPT.format(N=n), " ".join(["cat"] * n), row_id=f"{source}-{index}-{n}", source=source))
+            rows.append(count_task(PROMPT.format(N=n), n, row_id=f"{source}-{index}-{n}", source=source))
     return write_rows_file(path, rows)
 
 

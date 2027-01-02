@@ -14,16 +14,19 @@ from experiments.post_training.task_sessions.validation import ValidationDataCon
 def test_validation_parquet_alternates_counting_and_two_turn_math_tasks(tmp_path: Path) -> None:
     write_validation_data(ValidationDataConfig(str(tmp_path), rows=6))
 
-    counted = [" ".join(["cat"] * n) for n in (1, 3, 5, 7)]
     computed = ["12", "30", "56", "20"]
     for filename, count in ((TRAIN_FILENAME, 6), (VALIDATION_FILENAME, 8)):
         rows = parquet.read_table(tmp_path / filename).to_pylist()
         assert len(rows) == count
         tasks = [TaskSpec.model_validate_json(row["task_spec"]) for row in rows]
-        assert [task.grader.mode for task in tasks] == ["exact", "math"] * (count // 2)
-        exact = [task.grader.parameters["expected"] for task in tasks if task.grader.mode == "exact"]
+        assert [task.grader.mode for task in tasks] == ["ifeval", "math"] * (count // 2)
+        counting = [
+            [constraint["params"]["frequency"] for constraint in task.grader.parameters["constraints"]]
+            for task in tasks
+            if task.grader.mode == "ifeval"
+        ]
         math = [task.grader.parameters["expected"] for task in tasks if task.grader.mode == "math"]
-        assert exact == [[answer] for answer in counted[: count // 2]]
+        assert counting == [list(range(1, n + 1)) for n in (1, 3, 5, 7)][: count // 2]
         assert math == computed[: count // 2]
 
 
