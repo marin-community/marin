@@ -32,6 +32,27 @@ and repository resources live in [`infra/pulumi/github`](github/README.md).
 Reusable Kubernetes components (such as `iac.kubernetes.finelog`, used by
 [`infra/finelog`](../finelog/README.md)) live in `infra/pulumi/src/iac`.
 
+## Access requests
+
+For external sign-in to Iris or Marina, follow the
+[control-plane access instructions](../control-plane/README.md#deploy-procedure).
+Use the application's Cloudflare Access list, `irisAllowedPrincipals` or
+`marinaAllowedPrincipals`. Both lists require an explicit `user` role in the
+[hub config](../../lib/iris/config/marin.yaml) and a principal ID that resolves
+in the shared OpenBao directory. Registering an encrypted ID in Git alone
+does not update OpenBao. For job submission, also check
+[spoke admission](../../lib/iris/config/README.md) and the
+[scheduling budget](../../lib/iris/docs/federation.md#shared-budgets).
+
+For GCP IAM, this checkout has **no active deployment path**.
+[`Pulumi.marin.yaml`](Pulumi.marin.yaml) points at the
+[Iris federation hub](../../lib/iris/config/marin.yaml), which has no
+`provisioning` section for the [stack loader](src/iac/config.py).
+The remaining GCP declarations and principal tools support preparation and
+review. Do not preview or apply the legacy `marin` stack or substitute a
+CoreWeave stack. Ask the GCP resource owner to establish the deployment and
+verification procedure before landing a grant.
+
 ## What it reads
 
 Cluster infrastructure comes from the per-cluster Iris config

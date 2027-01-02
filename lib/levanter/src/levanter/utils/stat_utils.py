@@ -7,10 +7,8 @@ import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 
-import haliax as hax
 
-
-Arrayish: typing.TypeAlias = hax.NamedArray | np.ndarray | jnp.ndarray
+Arrayish: typing.TypeAlias = np.ndarray | jnp.ndarray
 
 
 class RunningMean(eqx.Module):
@@ -25,7 +23,7 @@ class RunningMean(eqx.Module):
         delta = x - self.mean
         # careful: total and self.total can be 0
         new_total = self.total + total
-        ratio = hax.where(new_total, total / new_total, 0.0)
+        ratio = jnp.where(new_total, total / new_total, 0.0)
         new_mean = self.mean + delta * ratio
         return RunningMean(new_mean, new_total)
 

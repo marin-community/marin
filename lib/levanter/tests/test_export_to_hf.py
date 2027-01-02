@@ -23,11 +23,12 @@ import haliax
 
 import levanter.main.export_lm_to_hf as export_lm_to_hf
 from levanter.checkpoint import save_checkpoint
-from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, SAFE_TENSORS_INDEX_NAME, load_tokenizer
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, SAFE_TENSORS_INDEX_NAME
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
 from levanter.models.snowball import SnowballConfig
 from levanter.gradients import is_inexact_arrayish
-from levanter.utils.jax_utils import local_cpu_mesh
+from levanter.utils.mesh import local_cpu_mesh
 from levanter.testing.helpers import has_torch
 from haliax._src.state_dict import flatten_modules_for_export, to_state_dict
 
@@ -279,7 +280,7 @@ def test_export_pinned_tokenizer_revision(tmp_path, monkeypatch):
 
     monkeypatch.setattr(AutoTokenizer, "from_pretrained", from_pretrained)
     # The synthetic repository has no Hub metadata to fetch.
-    monkeypatch.setattr("levanter.compat.hf_checkpoints.get_tokenizer_config", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr("levanter.compat.hf_hub.get_tokenizer_config", lambda *_args, **_kwargs: {})
     model_config = TokenizerlessGpt2Config(
         num_layers=1, num_heads=2, max_seq_len=16, use_flash_attention=False, hidden_dim=16
     )

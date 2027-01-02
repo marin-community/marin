@@ -5,7 +5,6 @@ import dataclasses
 import shutil
 from pathlib import Path
 
-import haliax as hax
 import jax
 import numpy as np
 import pytest
@@ -231,9 +230,9 @@ def _cached_config(tmp_path: Path, seq_len: int, stage_step: int) -> LmDataConfi
 
 
 def _tokens(config: LmDataConfig, seq_len: int, batch_size: int, start: int, stop: int) -> set[int]:
-    dataset = config.train_set(hax.Axis("position", seq_len), BatchSchedule(batch_size), key=jax.random.PRNGKey(0))
+    dataset = config.train_mixture(seq_len, BatchSchedule(batch_size), key=jax.random.PRNGKey(0))
     batch = dataset.as_sync_dataset().get_batch(list(range(start, stop)))
-    return {int(token) for example in batch for token in np.asarray(example.tokens.array)}
+    return {int(token) for example in batch for token in np.asarray(example.tokens)}
 
 
 def test_lm_data_config_prior_context_phase_resumes_without_repeating_tokens(tmp_path):
@@ -267,12 +266,12 @@ def _started_config(tmp_path: Path, start_step: int) -> LmDataConfig:
 def _step_tokens(config: LmDataConfig, batch_size: int, start_step: int, stop_step: int) -> list[int]:
     """Read steps as a run restored at ``start_step`` does: from a mixture built for that run."""
     schedule = BatchSchedule(batch_size)
-    dataset = config.train_set(hax.Axis("position", NEW_SEQ), schedule, key=jax.random.PRNGKey(0)).as_sync_dataset()
+    dataset = config.train_mixture(NEW_SEQ, schedule, key=jax.random.PRNGKey(0)).as_sync_dataset()
     return [
         int(token)
         for step in range(start_step, stop_step)
         for example in dataset.get_batch(list(schedule.batch_indices_at_step(step)))
-        for token in np.asarray(example.tokens.array)
+        for token in np.asarray(example.tokens)
     ]
 
 

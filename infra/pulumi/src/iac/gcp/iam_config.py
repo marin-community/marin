@@ -45,12 +45,10 @@ _YAML_HEADER = """\
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 #
-# Shared GCP IAM declaration for hai-gcp-models. Deploy-target grants live in
-# the adjacent echo.py, evaldash.py, grafana.py, iap.py, and loom.py modules. The
-# `marin` stack composes every declaration and is their sole owner. Resources
-# use role-authoritative IAM bindings. Human user principals are KMS ciphertexts
-# declared once under `principals`; grants reference their opaque IDs so one
-# principal cannot drift across roles.
+# Shared GCP IAM declaration for hai-gcp-models. See iam_targets.py for
+# deploy-target grants and infra/pulumi/README.md for deployment status.
+# Resources use role-authoritative IAM bindings. Register each person once
+# as KMS ciphertext under `principals` and reference their opaque ID.
 #
 # Add a custom role found live only after confirming Pulumi already owns it or
 # reviewing its adoption separately.

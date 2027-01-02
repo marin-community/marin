@@ -4,25 +4,31 @@
 """TaskTrove instruction-following sources, graded in process by verifyit.
 
 The IFEval source's constraints map directly to verifyit's IFEval checks; the reward is 1 only when
-all of them pass. Structured tasks accept any schema-valid instance. Conversion excludes malformed,
-vacuous or contradictory schemas and conflicting public language requirements.
+all of them pass. Structured tasks accept any schema-valid instance. Citation tasks require each
+document part the source names, in any documented marker form. Freeform-formatting tasks carry at
+least one line matching one of the repaired prompt format patterns; the source's unstated match
+threshold is not carried into the grader. Conversion excludes malformed, vacuous or contradictory
+schemas and conflicting public language requirements.
 """
 
 import json
 import re
+from types import MappingProxyType
 
 from finestore.rl.status_taxonomy import DataRestriction
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
-from taskcompendium.convert.answers import ifeval_task, json_schema_task, source_defect, unsupported
+from taskcompendium.convert.answers import answer_task, ifeval_task, json_schema_task, source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.json_schema import required_object_conflicts
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import StatedFormat, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
 from verifyit.grade import InvalidTask
+from verifyit.modes.grade_citation import PART_MARKER, validate_citation
+from verifyit.modes.grade_format_regex import validate_format_regex
 from verifyit.modes.grade_ifeval import resolve_checks
-from verifyit.spec import Constraint, SchemaFormat
+from verifyit.spec import CitationSpec, Constraint, FormatRegexSpec, SchemaFormat
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.json_schemas import is_trivial
@@ -31,6 +37,10 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 IFEVAL_CONFIG = "laion__nemotron-gym-instruction-following-v3"
 STRUCTURED_CONFIG = "laion__nemotron-gym-instruction-following-structured-v3"
+CITATION_CONFIG = "laion__nemotron-gym-instruction-following-citation-v2"
+FREEFORM_CONFIG = "laion__nemotron-gym-instruction-following-freeform-v2"
+BUILD_PATH = "Task Trove"
+FAMILY = "instruction-following"
 
 SHELL_PREAMBLE = "You are running in a shell-based sandbox."
 PREAMBLE_SEPARATOR = "\n---\n"
@@ -135,6 +145,101 @@ A schema-valid instance demonstrates structural feasibility only. The grader doe
 annotations; report a mismatch if the prompt requires checks the grader does not implement.
 """
 
+CITATION_RUBRIC = """
+The task supplies document parts labelled [Part N] and asks one question about them. Judge the question against the
+parts alone: a question that depends on an absent page, search results, or the reader's outside knowledge is not
+answerable from the supplied text.
+
+The grading contract is a citation check, not a fact check. Its needles name the parts the answer must cite, so compare
+them with the parts that actually support the answer. Flag a required part that does not carry the answer, a part that
+cites something unrelated, and a required set that misses the part the question turns on.
+
+The instruction must name one citation convention that the grader accepts, in the form the documents use, such as
+[ref:N] or [web:N]. Flag an instruction that demands a convention no accepted marker form expresses, contradicts the
+document's own [Part N] labels, or asks for a marker with a number the document does not offer.
+
+An answer that copies the required marker without answering the question is a defect of the source, not of the format.
+Flag parts that state the answer verbatim as an answer leak only when that makes the task trivial rather than a
+citation exercise.
+
+Do not invent a reference answer: the marker check certifies citation compliance alone. Use the highest confidence
+when the question, the required parts, and the markers agree; report uncertainty only for a specific defect.
+"""
+
+FREEFORM_RUBRIC = """
+Check that the question and its formatting instruction can be satisfied together and that the
+document supplies what the question asks for. A formatting instruction that contradicts itself or
+the document is a defect.
+
+The grader checks the requested line format only; it does not verify factual content or the number
+of items. A prompt that names no required line count is satisfied by a compliant formatted answer,
+so do not treat the source's former hidden match threshold as part of the contract.
+
+A topic fragment, missing document, or absent prior turns is not an answerable task; do not invent
+what the user meant. Hard but feasible formatting requests are not defects.
+"""
+
+CITATION_REWRITE_REASON = "Remove the source's shell answer-file preamble and grade the reply's citations"
+FREEFORM_REWRITE_REASON = "Remove the source's shell answer-file preamble and drop the unstated match threshold"
+INVALID_VERIFIER_DATA = "invalid_verifier_data"
+PART_HEADING = re.compile(rf"^[ \t]*{PART_MARKER.pattern}", re.MULTILINE)
+"""A supplied part's heading: a ``[Part N]`` label that opens its own line."""
+
+DASH_CHARACTERS = "-\u2010\u2011\u2012\u2013\u2014\u2212"
+"""Hyphen and dash forms a prompt calls a dash or hyphen; they style the same marker line."""
+
+FORMAT_PATTERN_REPAIRS = MappingProxyType(
+    {
+        r"^\|.+\|": r"^\|?.+\|.*$",
+        r"\|[-:]+\|": r"\|\s*[-:\u2013\u2014]+\s*\|",
+        r"^-{3,}\s*$": rf"^[{DASH_CHARACTERS}]{{3,}}\s*$",
+        r"^---\s*$": rf"^(?:-{{3,}}|[{DASH_CHARACTERS}]{{1,3}})\s*$",
+        r"^[A-Z][A-Z\s]{2,}:": r"^[A-Z][A-Z0-9\s&'./-]*:",
+        r"^### .{3,40}$": r"^###\s+.+$",
+        r"^## .{3,40}$": r"^##\s+.+$",
+        r"^#{1,4} .+": r"^#{1,4}\s+.+",
+        r"^.{2,30}:\s+.+": r"^[^:\n]+:\s+.+",
+        r"^.{2,30}\s*->\s*.+": r"^[^\n]+?\s*->\s*.+",
+        r"^.{2,30}\s*=\s*.+": r"^[^\n]+?\s*=\s*.+",
+        r"^→ .+": r"^\s*(?:\[[^\]]+\]\s*)?→\s+.+",
+        r"^- .+": rf"^[{DASH_CHARACTERS}]\s+.+",
+        r"^- \*\*.+\*\*": rf"^[{DASH_CHARACTERS}]\s+\*\*.+\*\*",
+        r"^-- .+": rf"^(?:--|[{DASH_CHARACTERS}]{{2}})\s+.+",
+        r"^\(\d+\) .+": r"\(\d+\)\s+\S",
+        r"^\d+\) .+": r"^\d+\)\.?\s+\S",
+        r"^\d+\. .+": r"^\d+\.\s+\S",
+        r"^\d+\. \*\*.+\*\*": r"^\d+\.\s+\*\*.+\*\*",
+        r"^\* .+": r"^\*\s+.+",
+        r"^[ivxlcdm]+[.)]\ .+": r"^[ivxlcdm]+[.)]\s+.+",
+        r"^[a-z]\. .+": r"^[a-z]\.\s+.+",
+    }
+)
+"""Prompt-compliant variants the source regex rejected, keyed by the source pattern.
+
+The source's generated verifier required a hidden line count above the number of patterns and
+sometimes rejected formatting the prompt itself shows, such as tables without outer pipes,
+arbitrary-length keys or headings, dash characters the prompt names, or inline numbered items.
+Patterns absent from this mapping keep their source expression.
+"""
+
+
+def missing_input() -> ImportRejection:
+    """The rejection for a row without the instruction or verifier data a conversion needs."""
+    return source_defect("missing_input", "Instruction and verifier_data are required")
+
+
+def shell_body(instruction: str) -> str | ImportRejection:
+    """The task body after a shell wrapper's separator, or the rejection when it has none.
+
+    An instruction that does not open with the wrapper is already a task body.
+    """
+    if not instruction.startswith(SHELL_PREAMBLE):
+        return instruction
+    _, separator, body = instruction.partition(PREAMBLE_SEPARATOR)
+    if not separator:
+        return unsupported("unknown_wrapper", "The shell preamble has no task separator")
+    return body
+
 
 def language_conflicts(prompt: str, constraints: tuple[Constraint, ...]) -> list[str]:
     """Mandatory Latin words that an explicitly exclusive non-Latin response language forbids.
@@ -162,12 +267,10 @@ def language_conflicts(prompt: str, constraints: tuple[Constraint, ...]) -> list
 def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
-        return source_defect("missing_input", "Instruction and verifier_data are required")
-    prompt = instruction
-    if prompt.startswith(SHELL_PREAMBLE):
-        _, separator, prompt = prompt.partition(PREAMBLE_SEPARATOR)
-        if not separator:
-            return unsupported("unknown_wrapper", "The shell preamble has no task separator")
+        return missing_input()
+    prompt = shell_body(instruction)
+    if isinstance(prompt, ImportRejection):
+        return prompt
     names, parameters = data.get("instruction_id_list"), data.get("kwargs")
     if not isinstance(names, list) or not isinstance(parameters, list) or len(names) != len(parameters):
         return unsupported("invalid_constraints", "Constraint names and parameters must align")
@@ -189,14 +292,14 @@ def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | Norma
     task = ifeval_task(row, prompt=prompt.strip(), constraints=constraints)
     if isinstance(task, ImportRejection):
         return task
-    task = task.model_copy(update={"tags": ("instruction-following", "ifeval", "nemotron")})
+    task = task.model_copy(update={"tags": (FAMILY, "ifeval", "nemotron")})
     return rewritten_task(task, original=instruction, reason=IFEVAL_REWRITE_REASON)
 
 
 def convert_structured(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
     instruction, data = row.data["instruction"], row.data.get("verifier_data")
     if not instruction.strip() or not isinstance(data, dict):
-        return source_defect("missing_input", "Instruction and verifier_data are required")
+        return missing_input()
     schema = data.get("schema")
     if data.get("schema_type") != "json" or not isinstance(schema, dict):
         return unsupported("unsupported_schema", "Expected an explicit JSON Schema object")
@@ -217,8 +320,66 @@ def convert_structured(row: RawRow, _context: ConversionContext) -> TaskSpec | N
     )
     if isinstance(task, ImportRejection):
         return task
-    task = task.model_copy(update={"tags": ("instruction-following", "structured-output", "json-schema", "nemotron")})
+    task = task.model_copy(update={"tags": (FAMILY, "structured-output", "json-schema", "nemotron")})
     return rewritten_task(task, original=instruction, reason=STRUCTURED_REWRITE_REASON)
+
+
+def part_count(prompt: str) -> int | None:
+    """The highest part number a prompt offers, from its ``[Part N]`` headings, or ``None`` when it offers none.
+
+    Only a label that opens a line heads a supplied part. The same marker quoted inside an example or
+    a question does not name a part the prompt supplies, so it cannot raise the count.
+    """
+    found = [int(match.group("part")) for match in PART_HEADING.finditer(prompt)]
+    return max(found) if found else None
+
+
+def convert_citation(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
+    instruction, data = row.data["instruction"], row.data.get("verifier_data")
+    if not instruction.strip() or not isinstance(data, dict):
+        return missing_input()
+    prompt = shell_body(instruction)
+    if isinstance(prompt, ImportRejection):
+        return prompt
+    if data.get("mode") != "all_of" or data.get("case_sensitive") is not True:
+        return unsupported(
+            "unsupported_verifier", "Expected an all_of marker check that matches its markers case-sensitively"
+        )
+    needles = data.get("needles")
+    if not isinstance(needles, list):
+        return source_defect(INVALID_VERIFIER_DATA, "Needles must be a list of marker strings")
+    spec = CitationSpec(tuple(needles), part_count(prompt))
+    try:
+        validate_citation(spec)
+    except InvalidTask as error:
+        return source_defect(INVALID_VERIFIER_DATA, str(error))
+    task = answer_task(row, prompt=prompt.strip(), spec=spec)
+    task = task.model_copy(update={"tags": (FAMILY, "citation", "nemotron")})
+    return rewritten_task(task, original=instruction, reason=CITATION_REWRITE_REASON)
+
+
+def convert_freeform(row: RawRow, _context: ConversionContext) -> TaskSpec | NormalizedTask | ImportRejection:
+    instruction, data = row.data["instruction"], row.data.get("verifier_data")
+    if not instruction.strip() or not isinstance(data, dict):
+        return missing_input()
+    prompt = shell_body(instruction)
+    if isinstance(prompt, ImportRejection):
+        return prompt
+    patterns = data.get("verify_regex")
+    if not isinstance(patterns, list) or not patterns or not all(isinstance(pattern, str) for pattern in patterns):
+        return source_defect(INVALID_VERIFIER_DATA, "verify_regex must be a nonempty list of strings")
+    minimum = data.get("verify_min_matches")
+    if isinstance(minimum, bool) or not isinstance(minimum, int) or minimum < 1:
+        return source_defect(INVALID_VERIFIER_DATA, "verify_min_matches must be a positive integer")
+    repaired = tuple(FORMAT_PATTERN_REPAIRS.get(pattern, pattern) for pattern in patterns)
+    spec = FormatRegexSpec(patterns=repaired, min_matches=1)
+    try:
+        validate_format_regex(spec)
+    except InvalidTask as error:
+        return source_defect(INVALID_VERIFIER_DATA, str(error))
+    task = answer_task(row, prompt=prompt.strip(), spec=spec, answer_format=StatedFormat())
+    task = task.model_copy(update={"tags": (FAMILY, "format-regex", "nemotron")})
+    return rewritten_task(task, original=instruction, reason=FREEFORM_REWRITE_REASON)
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -230,9 +391,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_dataset=IFEVAL_CONFIG,
                 upstream_name=IFEVAL_CONFIG,
                 subset=None,
-                build_path="Task Trove",
+                build_path=BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
-                family="instruction-following",
+                family=FAMILY,
                 tags=("agentic", "multi-turn"),
                 notes=(
                     "IFEval-style deterministic checkers. Filter rows with empty constraint lists "
@@ -256,9 +417,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_dataset=STRUCTURED_CONFIG,
                 upstream_name=STRUCTURED_CONFIG,
                 subset=None,
-                build_path="Task Trove",
+                build_path=BUILD_PATH,
                 origin=SourceOrigin.TASKTROVE,
-                family="instruction-following",
+                family=FAMILY,
                 tags=("agentic", "multi-turn"),
                 notes="Any schema-valid instance is accepted, and jsonschema does the grading.",
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -270,6 +431,64 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 version="2",
                 intended_use=IntendedUse.TRAIN,
                 rubric=STRUCTURED_RUBRIC,
+                controls=Controls(),
+            ),
+        ),
+        RlDataSource(
+            pipeline=process_rows,
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset=CITATION_CONFIG,
+                upstream_name=CITATION_CONFIG,
+                subset=None,
+                build_path=BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family=FAMILY,
+                tags=("agentic", "instruction-following"),
+                notes=(
+                    "Answers cite the document parts the source requires. verifyit's citation mode accepts "
+                    "every documented marker carrying the same part and fails closed on a required part no "
+                    "marker cites, a part the document does not offer, and a citation-shaped token outside "
+                    "the accepted set."
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+            ),
+            config=CurationRecipe(
+                name="tasktrove-citation",
+                source=tasktrove_source(CITATION_CONFIG),
+                convert=TaskTroveConverter(CITATION_CONFIG, convert_citation),
+                version="1",
+                intended_use=IntendedUse.TRAIN,
+                rubric=CITATION_RUBRIC,
+                controls=Controls(),
+            ),
+        ),
+        RlDataSource(
+            pipeline=process_rows,
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset=FREEFORM_CONFIG,
+                upstream_name=FREEFORM_CONFIG,
+                subset=None,
+                build_path=BUILD_PATH,
+                origin=SourceOrigin.TASKTROVE,
+                family=FAMILY,
+                tags=("agentic", "instruction-following"),
+                notes=(
+                    "Freeform-formatting tasks are graded in process by verifyit's format_regex mode. "
+                    "The source's generated verifier required a hidden match count above the number of "
+                    "format regexes and several regexes rejected formatting the prompt itself shows; "
+                    "conversion repairs those patterns and requires one matching line."
+                ),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+            ),
+            config=CurationRecipe(
+                name="tasktrove-freeform",
+                source=tasktrove_source(FREEFORM_CONFIG),
+                convert=TaskTroveConverter(FREEFORM_CONFIG, convert_freeform),
+                version="1",
+                intended_use=IntendedUse.TRAIN,
+                rubric=FREEFORM_RUBRIC,
                 controls=Controls(),
             ),
         ),

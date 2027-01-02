@@ -1559,41 +1559,10 @@ def sources() -> list[RlDataSource]:
         ),
         _canonical_cohort(
             config=PrebuiltCohort(
-                name="polaris-dataset-53k",
-                version="2026.12.04.1",
-                repo="open-athena/polaris-project-polaris-dataset-53k-contracts-v7-20261204-v1",
-                revision="50a68c9be84f3c208ce9000d4ac7fda99eeb60fc",
-                expected_rows=51767,
-            ),
-            info=SourceInfo(
-                data_restriction=DataRestriction.OPEN,
-                upstream_dataset="Polaris-Dataset-53K",
-                upstream_name="POLARIS Dataset 53K",
-                subset=None,
-                build_path=CAMPAIGN_RELEASE_BUILD_PATH,
-                origin=SourceOrigin.POLARIS_PROJECT,
-                upstream_url="https://huggingface.co/datasets/POLARIS-Project/Polaris-Dataset-53K",
-                family="math-answer",
-                tags=("rlvr", "math", "campaign-release", "converted"),
-                task_format=TaskFormat.TASKCOMPENDIUM,
-                notes=(
-                    "51,767 POLARIS-Project/Polaris-Dataset-53K math tasks (2026-12-04 contracts v7 "
-                    "canonical TaskSpec release). The canonical tasks.parquet is minted by "
-                    "experiments/post_training/task_curation/scripts/release_mint.py @ "
-                    "71f91c2cd0a184350d1686f5ef4efd130ad60a5f from the converter in "
-                    "experiments/post_training/task_curation/datasets/polaris/tasks.py on the "
-                    "atlas-env-audit branch. This declaration owns the "
-                    "POLARIS-Project:Polaris-Dataset-53K source id; the unmerged atlas-env-audit "
-                    "converter still declares its own polaris-53k source and must drop it before landing."
-                ),
-            ),
-        ),
-        _canonical_cohort(
-            config=PrebuiltCohort(
                 name="tasktrove-gair__openswe__openswe_oss",
-                version="2026.12.15.1",
-                repo="open-athena/tasktrove-gair-openswe-oss-base-only-20261215-v1",
-                revision="f63e303750661a9172c1bbf9921c3fefab24ab78",
+                version="2027.01.02.1",
+                repo="open-athena/tasktrove-gair-openswe-oss-base-only-20270102-v1",
+                revision="ad7f77875fadcfe2ef31292d1997eda155d70631",
                 expected_rows=36715,
             ),
             info=SourceInfo(
@@ -1625,12 +1594,19 @@ def sources() -> list[RlDataSource]:
                     "36,759-task deduped pool, leaving 36,715 tasks published in canonical TaskSpec layout "
                     "to a private open-athena repository. Post-drop 100-task Sample QC improved "
                     "monotonically from 0.280 (Some issues) -> 0.200 -> 0.140 -> 0.100 -> 0.060 (Good, 0 bad). "
-                    "The 2026-12-15 rebuild that this pin names changes only the repository stage of each "
-                    "task image: it fetches the base commit into an empty repository instead of cloning the "
-                    "whole upstream history and keeping its origin remote. Native runtime controls cover "
-                    "one selected OSS task; a separate OTHER-configuration control reproduced a native "
-                    "grading false positive in the shared harness, which is cross-configuration evidence "
-                    "rather than an executed OSS bypass or a prevalence estimate."
+                    "The 2026-12-15 rebuild changed only the repository stage of each task image: it "
+                    "fetches the base commit into an empty repository instead of cloning the whole upstream "
+                    "history and keeping its origin remote. The 2027-01-02 rebuild that this pin names "
+                    "removes /etc/resolv.conf writes from both copies of the native Dockerfile in 10 rows "
+                    "(8 distinct RUN patterns, 17 resolver-write segments); Daytona BuildKit rejects those "
+                    "writes with exit code 2. The repair drops only the resolver-writing shell segments and "
+                    "the DNS-only RUN banners they leave behind, keeps shared APT mirror rewrites, APT "
+                    "installs, and network checks, updates the native Dockerfile digest in "
+                    "environment/Dockerfile and task.toml, and reseals task_sha256. The other 36,705 rows "
+                    "are byte-identical. Native runtime controls cover one selected OSS task; a separate "
+                    "OTHER-configuration control reproduced a native grading false positive in the shared "
+                    "harness, which is cross-configuration evidence rather than an executed OSS bypass or "
+                    "a prevalence estimate."
                 ),
             ),
         ),
