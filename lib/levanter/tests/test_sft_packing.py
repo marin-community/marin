@@ -80,7 +80,7 @@ def _chat_example(tokenizer: MarinTokenizer, cache_dir, conversations, *, max_se
         )
     dataset = ChatDataset(
         writer.result(),
-        Axis("position", POS),
+        POS,
         max_segments_per_example=max_segments,
         slice_strategy=slice_strategy,
         mask_user_turns=True,
