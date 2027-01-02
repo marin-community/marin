@@ -18,6 +18,10 @@ class _FixedTokenModel(eqx.Module):
     def Vocab(self) -> hax.Axis:
         return hax.Axis("vocab", self.vocab_size)
 
+    @property
+    def inference_cache_axis_resources(self) -> dict[str, str]:
+        return {}
+
     def initial_cache(self, spec, *, dtype):
         return KvPageCache.init(spec, hax.Axis("kv_head", jax.device_count()), hax.Axis("embed", 1), dtype=dtype)
 

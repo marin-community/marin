@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from levanter.layers.sampler import LogprobMode
 from levanter.models.llama import LlamaLMHeadModel
 from levanter.testing.helpers import skip_if_no_torch
 from levanter.testing.model_configs import llama_test_config
@@ -49,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 TEST_MODEL_NAME = "tiny-random-llama"
 TEST_MAX_SEQ_LEN = 64
+GRPC_TEST_TIMEOUT = 30
 TEST_CHAT_TEMPLATE = (
     "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}"
     "{% if add_generation_prompt %}assistant: {% endif %}"
@@ -741,7 +743,7 @@ def test_vllm_unary_generation_returns_exact_token_ids_and_scores(grpc_channel):
     generate = grpc_channel.unary_unary(
         "/vllm.Inference/Generate", response_deserializer=pb.GenerateResponse.FromString
     )
-    result = generate(request, timeout=30)
+    result = generate(request, timeout=GRPC_TEST_TIMEOUT)
     assert list(result.prompt_info.token_ids) == [18, 7, 3, 18]
     assert result.prompt_info.num_prompt_tokens == 4
     assert result.outputs.text == ""
@@ -749,6 +751,37 @@ def test_vllm_unary_generation_returns_exact_token_ids_and_scores(grpc_channel):
     assert np.isfinite(result.outputs.logprobs).all()
     assert result.logprob_mode == pb.LOGPROB_MODE_BEHAVIOR
     assert result.outputs.finish_info == pb.FinishInfo(num_output_tokens=2, finish_reason=pb.FinishInfo.LENGTH)
+
+
+def test_grpc_returns_unwarped_policy_scores(trainer_config, inference_server_config, generated_model_and_tokenizer):
+    model, tokenizer = generated_model_and_tokenizer
+    service = dataclasses.replace(inference_server_config.service, logprob_mode=LogprobMode.POLICY)
+    config = dataclasses.replace(inference_server_config, service=service)
+    with trainer_config.use_device_mesh(), hax.axis_mapping(trainer_config.compute_axis_mapping):
+        server = InferenceServer.create(config, jax.tree.map(jnp.zeros_like, model), tokenizer)
+    request = pb.GenerateRequest(
+        token_ids=pb.TokenIds(ids=[18, 7, 3, 18]),
+        temperature=0.7,
+        sampling=pb.RandomSampling(top_p=0.05, seed=17),
+        stopping=pb.StoppingCriteria(max_new_tokens=1),
+        response=pb.ResponseOptions(output_token_ids=True, output_logprobs=True),
+        expected_logprob_mode=pb.LOGPROB_MODE_POLICY,
+    )
+    with (
+        server.shutdown_on_exit(),
+        TestClient(server.app),
+        grpc.insecure_channel(f"{config.host}:{server.app.state.grpc_port}") as channel,
+    ):
+        stub = inference_pb2_grpc.InferenceStub(channel)
+        result = stub.Generate(request, timeout=GRPC_TEST_TIMEOUT)
+        assert result.logprob_mode == pb.LOGPROB_MODE_POLICY
+        # Zero logits give a uniform policy over the entire vocabulary even after top-p narrows the sampler.
+        np.testing.assert_allclose(result.outputs.logprobs, [-np.log(model.Vocab.size)], atol=1e-5, rtol=0)
+
+        request.expected_logprob_mode = pb.LOGPROB_MODE_BEHAVIOR
+        with pytest.raises(grpc.RpcError) as mismatch:
+            stub.Generate(request, timeout=GRPC_TEST_TIMEOUT)
+        assert mismatch.value.code() == grpc.StatusCode.FAILED_PRECONDITION
 
 
 def test_grpc_choices_keep_stop_sequences_and_indices(grpc_channel, test_client):
@@ -761,17 +794,17 @@ def test_grpc_choices_keep_stop_sequences_and_indices(grpc_channel, test_client)
         response=pb.ResponseOptions(output_token_ids=True, output_logprobs=True),
         expected_logprob_mode=pb.LOGPROB_MODE_BEHAVIOR,
     )
-    first = stub.Generate(request, timeout=30)
+    first = stub.Generate(request, timeout=GRPC_TEST_TIMEOUT)
     stop = first.outputs.token_ids[0]
     other = (stop + 1) % server.inference_context.model.Vocab.size
     request.sampling.num_sequences = 2
     request.stopping.stop_sequences.add(ids=[other, other])
     request.stopping.stop_token_ids.append(stop)
     with pytest.raises(grpc.RpcError) as invalid:
-        stub.Generate(request, timeout=30)
+        stub.Generate(request, timeout=GRPC_TEST_TIMEOUT)
     assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
 
-    responses = list(stub.GenerateStream(request, timeout=30))
+    responses = list(stub.GenerateStream(request, timeout=GRPC_TEST_TIMEOUT))
     assert [r.HasField("prompt_info") for r in responses] == [True, False]
     assert [r.outputs.index for r in responses] == [0, 1]
     assert [list(r.outputs.token_ids) for r in responses] == [[stop], [stop]]
@@ -786,19 +819,19 @@ def test_grpc_rejects_unavailable_rollout_guarantees(grpc_channel):
     stub = inference_pb2_grpc.InferenceStub(grpc_channel)
     request = pb.GenerateRequest(token_ids=pb.TokenIds(ids=[18, 7]), expected_logprob_mode=pb.LOGPROB_MODE_POLICY)
     with pytest.raises(grpc.RpcError) as mismatch:
-        stub.Generate(request, timeout=30)
+        stub.Generate(request, timeout=GRPC_TEST_TIMEOUT)
     assert mismatch.value.code() == grpc.StatusCode.FAILED_PRECONDITION
 
     request.ClearField("expected_logprob_mode")
     request.expected_policy_id = "policy-1"
     with pytest.raises(grpc.RpcError) as unsupported:
-        stub.Generate(request, timeout=30)
+        stub.Generate(request, timeout=GRPC_TEST_TIMEOUT)
     assert unsupported.value.code() == grpc.StatusCode.UNIMPLEMENTED
 
     request.ClearField("expected_policy_id")
     request.stopping.max_new_tokens = TEST_MAX_SEQ_LEN
     with pytest.raises(grpc.RpcError) as invalid:
-        stub.Generate(request, timeout=30)
+        stub.Generate(request, timeout=GRPC_TEST_TIMEOUT)
     assert invalid.value.code() == grpc.StatusCode.INVALID_ARGUMENT
 
 
@@ -854,11 +887,11 @@ def test_grpc_multi_choice_generation_reports_stop_at_the_token_limit(greedy_cli
     )
     with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
         stub = inference_pb2_grpc.InferenceStub(channel)
-        limited = [r.outputs for r in stub.GenerateStream(request, timeout=30)]
+        limited = [r.outputs for r in stub.GenerateStream(request, timeout=GRPC_TEST_TIMEOUT)]
         token = limited[0].token_ids[0]
         request.stopping.stop_sequences.add(ids=[7, token])
         request.stopping.stop_sequences.add(ids=[18, token])
-        stopped = [r.outputs for r in stub.GenerateStream(request, timeout=30)]
+        stopped = [r.outputs for r in stub.GenerateStream(request, timeout=GRPC_TEST_TIMEOUT)]
 
     assert len(limited) == len(stopped) == 2
     for by_length, by_stop in zip(limited, stopped, strict=True):
@@ -894,7 +927,7 @@ def test_chat_generation_reports_stop_on_an_end_of_turn_token(tmp_path, inferenc
             with grpc.insecure_channel(f"{server.config.host}:{server.app.state.grpc_port}") as channel:
                 stub = inference_pb2_grpc.InferenceStub(channel)
                 request = pb.GenerateRequest(text="hello", stopping=pb.StoppingCriteria(max_new_tokens=1))
-                output = stub.Generate(request, timeout=30).outputs
+                output = stub.Generate(request, timeout=GRPC_TEST_TIMEOUT).outputs
         assert output.finish_info == pb.FinishInfo(
             num_output_tokens=1, finish_reason=pb.FinishInfo.STOP, eos_token_id=tokenizer.get_vocab()["<|eot_id|>"]
         )
@@ -920,7 +953,7 @@ def test_invalid_http_prompt_does_not_fail_grpc_generation(test_client, grpc_cha
     stub = inference_pb2_grpc.InferenceStub(grpc_channel)
     pending = stub.Generate.future(
         pb.GenerateRequest(token_ids=pb.TokenIds(ids=[18, 7]), stopping=pb.StoppingCriteria(max_new_tokens=1)),
-        timeout=30,
+        timeout=GRPC_TEST_TIMEOUT,
     )
     response = client.post("/v1/completions", json={"model": TEST_MODEL_NAME, "prompt": "", "max_tokens": 1})
     assert response.status_code == 400

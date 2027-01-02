@@ -15,19 +15,17 @@ import levanter.callbacks as callbacks
 import levanter.tracker
 import optax
 from fray.cluster import ResourceConfig
-from haliax import Axis
-from haliax.partitioning import set_mesh
 from jax.sharding import Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 from jax.tree_util import register_dataclass
 from jaxtyping import PRNGKeyArray
 from levanter.callbacks.state_adapter import StateCallbackRunner
 from levanter.callbacks.watch import WatchConfig, compute_watch_stats
+from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.dataset import AsyncDataset
-from levanter.data.loader import DataLoader
 from levanter.data.mixture import MixtureDataset
 from levanter.data.text.datasets import LmDataConfig
-from levanter.data.text.examples import GrugLmExample
+from levanter.data.text.examples import LmExample
 from levanter.eval import TaggedEvaluator, cb_tagged_evaluate
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.optim.config import AdamConfig, OptimizerConfig
@@ -108,28 +106,25 @@ def build_train_dataset(
     max_seq_len: int,
     batch_schedule: BatchSchedule,
     key: PRNGKeyArray,
-) -> MixtureDataset[GrugLmExample]:
-    return data_config.train_mixture(Axis("position", max_seq_len), batch_schedule, key=key)
+) -> MixtureDataset[LmExample]:
+    return data_config.train_mixture(max_seq_len, batch_schedule, key=key)
 
 
 _BATCH_AXES: tuple[str, ...] = ("replica_dcn", "data", "expert")
 
 
 def build_train_loader(
-    dataset: AsyncDataset[GrugLmExample],
+    dataset: AsyncDataset[LmExample],
     *,
     batch_schedule: BatchSchedule,
     mesh: Mesh,
-) -> DataLoader[GrugLmExample]:
-    # DataLoader uses this batch axis mapping to shard batches across the distributed mesh.
+) -> ArrayDataLoader[LmExample]:
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, context, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
-    return DataLoader(
+    return ArrayDataLoader(
         dataset,
         batch_schedule.schedule,
-        mesh=mesh,
-        axis_resources={"__BATCH__": _BATCH_AXES},
-        batch_axis_name="__BATCH__",
+        batch_sharding=NamedSharding(mesh, P(_BATCH_AXES)),
         allow_nondivisible_batch_size=False,
     )
 
@@ -140,9 +135,8 @@ def build_tagged_evaluator(
     max_seq_len: int,
     mesh: Mesh,
     eval_cfg: GrugEvalConfig,
-) -> TaggedEvaluator[GrugLmExample, Transformer] | None:
-    pos = Axis("position", max_seq_len)
-    tagged_eval_sets = data_config.raw_tagged_eval_sets(pos)
+) -> TaggedEvaluator[LmExample, Transformer] | None:
+    tagged_eval_sets = data_config.tagged_eval_sets(max_seq_len)
     if len(tagged_eval_sets) == 0:
         logger.warning("No evaluation datasets provided.")
         return None
@@ -155,10 +149,9 @@ def build_tagged_evaluator(
     # `compact_grug_mesh` always carries (replica_dcn, data, expert, context, model); length-1 axes
     # are kept so we can name "expert" unconditionally.
     eval_axis_mapping = {"batch": _BATCH_AXES}
-    eval_batch = Axis("batch", eval_cfg.eval_batch_size)
     eval_array_sharding = NamedSharding(mesh, P(_BATCH_AXES, None))
 
-    def eval_loss_fn(model: Transformer, batch: GrugLmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
+    def eval_loss_fn(model: Transformer, batch: LmExample) -> tuple[jax.Array, jax.Array, jax.Array]:
         per_pos_loss = model.next_token_loss(
             batch.tokens,
             loss_weight=None,
@@ -172,7 +165,7 @@ def build_tagged_evaluator(
         return per_pos_loss, per_pos_weight, per_pos_token_id
 
     return TaggedEvaluator(
-        EvalBatch=eval_batch,
+        EvalBatch=eval_cfg.eval_batch_size,
         tagged_eval_sets=tagged_eval_sets,
         loss_fn=eval_loss_fn,
         tokenizer=tokenizer,
@@ -394,7 +387,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         replica_axis_size=config.trainer.replica_axis_size,
     )
     checkpointer = trainer.checkpointer.create(run_id)
-    with set_mesh(mesh), TrainingDashboard(config, checkpointer.request_checkpoint, run_id):
+    with jax.set_mesh(mesh), TrainingDashboard(config, checkpointer.request_checkpoint, run_id):
         batch_schedule = trainer.batch_schedule
 
         train_dataset = build_train_dataset(

@@ -63,11 +63,10 @@ branch/PR head. Add treatments only when the requester explicitly names each
 additional commit or configuration. Record a stable name plus the exact SHA and
 configuration difference for every extra arm; do not infer or invent arms.
 
-Run on GCP in `europe-west4` with
-`gs://marin-eu-west4/datakit/sample_100b_8ae7a94f` unless the requester
-selects another sample or backend. The us-central1 GCS sample is available for
-us-central1 runs. CoreWeave remains available for S3-local runs; select it
-explicitly with the matching S3 sample and target cluster.
+The [Marin hub](../../../lib/iris/config/marin.yaml) routes to CoreWeave
+peers. Use the S3 sample in `cw-us-east-02a` for a hub run. If the requester
+specifies GCP or a GCS sample, confirm a separate GCP cluster in the sample's
+region before proceeding. Stop if that placement is unavailable.
 
 For a PR, read the diff and select the smallest stage range that exercises the
 changed behavior:
@@ -104,40 +103,24 @@ commits. Add arms only when explicitly requested.
 
 `experiments.datakit.zephyr_benchmark` accepts an existing normalized sample
 and routes outputs to a seven-day temporary prefix. Use an immutable,
-region-local sample. Its default input is the GCS 100B sample in `europe-west4`.
-All arguments except `--run-tag` must match across the control and treatments.
+region-local sample. Always pass `--sample-prefix` explicitly because the
+benchmark defaults to GCS in `europe-west4`. Use `use-fsutil` to verify that the
+sample exists and matches the target region. Stop if either check fails.
+Keep the temporary outputs with the sample.
 
-Set exactly one data-locality argument before launching:
-
-```bash
-# Default: GCS input and GCP compute in europe-west4.
-SAMPLE_PREFIX=gs://marin-eu-west4/datakit/sample_100b_8ae7a94f
-DATA_LOCALITY_ARGS=(--region europe-west4)
-
-# GCP opt-in: use the existing us-central1 sample with us-central1 compute.
-# SAMPLE_PREFIX=gs://marin-us-central1/datakit/sample_100b_8ae7a94f
-# DATA_LOCALITY_ARGS=(--region us-central1)
-
-# CoreWeave opt-in: S3 input and CoreWeave compute in cw-us-east-02a.
-# SAMPLE_PREFIX=s3://marin-us-east-02a/marin/datakit/sample_100b_8ae7a94f
-# DATA_LOCALITY_ARGS=(--target-cluster cw-us-east-02a)
-```
-
-Set the cluster or region from the actual sample prefix. If the mapping is
-unknown, stop before launching. The benchmark passes `source_prefix` to
-`marin_temp_bucket`, which keeps temporary outputs with the sample. Do not
-override the output location or launch compute in a different region.
-
-Launch each arm from its worktree:
+Launch each arm from its worktree with identical benchmark arguments except
+for `--run-tag`. Add the [issue tag](../use-iris/references/job-tags.md)
+before `--` when an issue tracks the work.
 
 ```bash
 cd <CONTROL_OR_TREATMENT_WORKTREE>
-uv run iris --config=lib/iris/config/marin.yaml job run --no-wait \
+uv run iris --cluster=marin job run --no-wait \
   --job-name zephyr-ab-<RUN_TAG>-<ARM> \
-  "${DATA_LOCALITY_ARGS[@]}" --memory=2G --disk=5G --cpu=1 --extra=cpu \
-  --priority batch \
+  --target-cluster cw-us-east-02a --memory=2G --disk=5G --cpu=1 --extra=cpu \
+  --priority batch --tracking-category development \
+  --description "Zephyr A/B benchmark <RUN_TAG> <ARM>" \
   -- python -m experiments.datakit.zephyr_benchmark \
-    --sample-prefix "$SAMPLE_PREFIX" \
+    --sample-prefix s3://marin-us-east-02a/marin/datakit/sample_100b_8ae7a94f \
     --sources <COMMA_SEPARATED_SOURCES_OR_ALL> \
     --run-tag <FRESH_RUN_TAG>-<ARM> \
     --pool-workers <WORKERS> \
@@ -188,21 +171,25 @@ workload fingerprint.
 
 ## Query Finelog
 
-Authenticate with `uv run iris --cluster marin login` when needed. Query the
-`zephyr.stage` namespace through the cluster's Finelog deployment:
+Authenticate with `uv run iris --cluster=marin login` when needed. Follow
+`query-finelog` to confirm the schema and bound both queries to the UTC
+window covering all arms. For the federated view, use `marin-cw`.
 
 ```bash
-uv run finelog query marin --format table '
+uv run finelog schema marin-cw zephyr.stage
+uv run finelog query marin-cw --format table <<'SQL'
   SELECT execution_id, stage_name, status, cpu_time_total, elapsed,
          items, bytes_processed, mem_peak_bytes_max, mem_bytes_avg, cpu_pct_avg
   FROM "zephyr.stage"
-  WHERE execution_id IN (<CONTROL_AND_TREATMENT_IDS>)
-  ORDER BY execution_id, stage_name'
+  WHERE ts >= TIMESTAMP '<START_UTC>' AND ts < TIMESTAMP '<END_UTC>'
+    AND execution_id IN (<CONTROL_AND_TREATMENT_IDS>)
+  ORDER BY execution_id, stage_name
+SQL
 ```
 
 Every expected row must have `status = 'END'`. A `FAILED` row invalidates that
-arm. Missing rows usually mean an execution ID was omitted or Finelog emission
-failed; resolve the gap before reporting a pass.
+arm. If rows are missing, check the regional deployment for forwarding lag,
+then verify the time window, execution IDs and emission before reporting a pass.
 
 Aggregate all executions in the control and one treatment, then compare by
 `stage_name`:
@@ -216,7 +203,8 @@ WITH tagged AS (
          stage_name, cpu_time_total, elapsed, items, bytes_processed,
          mem_peak_bytes_max
   FROM "zephyr.stage"
-  WHERE status = 'END'
+  WHERE ts >= TIMESTAMP '<START_UTC>' AND ts < TIMESTAMP '<END_UTC>'
+    AND status = 'END'
     AND execution_id IN (<CONTROL_AND_TREATMENT_IDS>)
 ), aggregated AS (
   SELECT arm, stage_name,

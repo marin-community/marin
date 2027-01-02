@@ -14,7 +14,7 @@ from marin.execution.lazy import ArtifactStep
 from marin.experiment.data import dataset_main, tokenized
 from marin.processing.tokenize.tokenize import TokenizedCache
 
-from experiments.llama import llama3_tokenizer
+from experiments.llama_tokenizer import llama3_tokenizer
 
 # The pinned raw Nemotron-CC download. (The bucket path carries an upstream "nemotro-cc"
 # typo; it is the real location, so it is reproduced verbatim.)
