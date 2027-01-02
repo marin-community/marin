@@ -91,7 +91,7 @@ from levanter.utils import cloud_utils
 from levanter.utils.hardware_topology import hardware_topology_summary
 from levanter.utils.mesh import AxisMapping, MeshConfig, create_mesh_from_axis_specs
 from levanter.utils.tree_utils import inference_mode
-from levanter.utils.types import FilterSpec, LossAux, LossMetrics, Scalar, loss_aux
+from levanter.utils.types import NamedAxis, FilterSpec, LossAux, LossMetrics, Scalar, loss_aux
 
 logger = pylogging.getLogger(__name__)
 
@@ -109,14 +109,6 @@ class ComputeLossFunction[Model, Input](Protocol):
         *inputs: Input,
         **kwargs,
     ) -> Scalar | tuple[Scalar, LossMetrics | LossAux[LossMetrics]]: ...
-
-
-class BatchAxis(Protocol):
-    @property
-    def name(self) -> str: ...
-
-    @property
-    def size(self) -> int: ...
 
 
 def _batch_axis(name: str, size: int):
@@ -864,7 +856,7 @@ class Trainer:
                 every=self.config.steps_per_eval,
             )
 
-    def data_loader(self, dataset: AsyncDataset[X], batch: Optional[BatchAxis | int] = None) -> ArrayDataLoader[X]:
+    def data_loader(self, dataset: AsyncDataset[X], batch: Optional[NamedAxis | int] = None) -> ArrayDataLoader[X]:
         """Creates a data loader for the given dataset and batch axis.
 
         Explicit raw-array loading shards only the leading example dimension.

@@ -18,7 +18,7 @@ import levanter.config
 import levanter.tracker
 from levanter.analysis.entropy import compute_entropy_histogram, compute_top2_gap_histogram
 from levanter.analysis.tree_stats import summary_statistics_for_tree
-from levanter.compat.hf_checkpoints import RepoRef
+from levanter.compat.hf_config import RepoRef
 from levanter.data.loader import DataLoader
 from levanter.data.text.datasets import LmDataConfig
 from levanter.eval import LossFnOutput, TaggedEvaluator, eval_model, lm_eval_loss
@@ -66,11 +66,11 @@ def main(config: EvalLmConfig):
     Pos = config.model.max_Pos.resize(config.max_eval_length)
 
     if config.eval_on_train:
-        datasets_dict = config.data.train_sets(Pos, key=jax.random.PRNGKey(0))
+        datasets_dict = config.data.train_sets(Pos.size, key=jax.random.PRNGKey(0))
         # need tagged eval sets for the evaluator
         datasets = [(ds, [name]) for name, ds in datasets_dict.items()]
     else:
-        datasets = config.data.tagged_eval_sets(Pos)
+        datasets = config.data.tagged_eval_sets(Pos.size)
 
     if not datasets:
         raise ValueError("no dataset found!")
@@ -154,7 +154,7 @@ def main(config: EvalLmConfig):
 
         if config.log_entropy:
             logger.info("Computing entropy...")
-            for name, dataset in config.data.validation_sets(Pos).items():
+            for name, dataset in config.data.validation_sets(Pos.size).items():
                 if config.trainer.max_eval_batches is not None:
                     dataset = dataset.take(config.trainer.max_eval_batches * config.trainer.eval_batch_size)
                 loader = DataLoader(
@@ -176,7 +176,7 @@ def main(config: EvalLmConfig):
 
         if config.log_top2_gap:
             logger.info("Computing top2_gap...")
-            for name, dataset in config.data.validation_sets(Pos).items():
+            for name, dataset in config.data.validation_sets(Pos.size).items():
                 if config.trainer.max_eval_batches is not None:
                     dataset = dataset.take(config.trainer.max_eval_batches * config.trainer.eval_batch_size)
                 loader = DataLoader(

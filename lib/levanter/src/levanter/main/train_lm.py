@@ -395,14 +395,14 @@ def main(config: TrainLmConfig):
 
         # Get the training dataset
         train_dataset = config.data.train_mixture(
-            Pos,
+            Pos.size,
             config.trainer.batch_schedule,
             key=data_key,
         )
         install_tensorstore_metrics_hook_if_enabled(trainer)
 
         # Get the tagged evaluation datasets
-        tagged_eval_datasets = config.data.tagged_eval_sets(Pos)
+        tagged_eval_datasets = config.data.tagged_eval_sets(Pos.size)
 
         adapter_key = jrandom.fold_in(model_key, ord("a"))
         load_source_model = functools.partial(
@@ -554,7 +554,7 @@ def main(config: TrainLmConfig):
             return model.evaluation_logits(example, config.trainer.EvalBatch)
 
         if config.log_entropy:
-            for name, dataset in config.data.validation_sets(Pos).items():
+            for name, dataset in config.data.validation_sets(Pos.size).items():
                 trainer.add_hook(
                     cb_compute_entropies(
                         compute_logits,

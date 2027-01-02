@@ -107,6 +107,14 @@ jobs:
         if: matrix.setup == 'rust'
         run: python3 scripts/rust_mode.py dev
 
+      - name: Train and resume Grug without Haliax
+        if: matrix.label == 'marin' || startsWith(matrix.label, 'marin 1/')
+        env:
+          JAX_NUM_CPU_DEVICES: "2"
+        run: |
+          uv sync --package marin-core --no-dev --locked
+          uv run --no-sync python -m experiments.grug.check_array_training
+
       - name: Exercise Native Llama without Haliax
         if: matrix.label == 'levanter' || startsWith(matrix.label, 'levanter 1/')
         env:
