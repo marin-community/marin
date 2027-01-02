@@ -191,8 +191,10 @@ Compose tasks provide `environment/shellbox-images.json`:
 
 Build images on a trusted host. Include the task dependencies, verifier dependencies and
 terminal tools. Terminus needs Bash and tmux. Model relays and timed readiness probes
-need Python 3. Runtime downloads fail with networking denied. Images must use
-root (`USER 0`, `USER 0:0`, or no `USER`).
+need Python 3. Runtime downloads fail with networking denied. Commands run as
+the OCI image's `USER`, which defaults to root. Harbor's conventional root
+selector uses this fixed account on LOCAL. Use a root-default image if a setup
+command or verifier needs root privileges.
 
 The importer accepts one Compose file with `main` and prepared sidecars, commands,
 environment values, exposed TCP ports, readiness probes and `main` dependencies on started
