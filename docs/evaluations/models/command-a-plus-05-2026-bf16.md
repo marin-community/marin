@@ -3,13 +3,13 @@ code_anchors:
 - target: experiments/evaluation/serve/models/CohereLabs/command-a-plus-05-2026-bf16.yaml
   sha256: 1193d97f7ac8c5e283f95f90e0088684cf18a69a03b4396e26a8d44ec9c4c7c9
 - target: experiments/evaluation/serve/vllm_plugins/cohere_command4_unique_ids.py
-  sha256: 934e60d670da90ffcbe59044de905145f8e34e4a180bf956ac6a071550609710
+  sha256: b99abb402e6b929d31f7e072fdf65e035db35a5ee58cc66ff941ddd78484aca9
 ---
 # Command A+ (05-2026 bf16)
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview

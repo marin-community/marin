@@ -98,6 +98,11 @@ nav:
       - Policy Governance: evaluations/governance.md
       - Baseline Models:
           - Index: evaluations/models/index.md
+      - Benchmarks:
+          - Index: evaluations/benchmarks/index.md
+      - Policy Releases:
+          - Index: evaluations/policies/index.md
+          - marin-2026-12-10: evaluations/policies/marin-2026-12-10.md
   - Developer Guide:
       - Contributing: dev-guide/contributing.md
       - Agent Workflows: dev-guide/agent-workflows.md

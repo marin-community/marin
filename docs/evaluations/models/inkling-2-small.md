@@ -1,13 +1,13 @@
 ---
 code_anchors:
 - target: experiments/evaluation/serve/models/thinkingmachines/Inkling-2-Small.yaml
-  sha256: a55b27203fca5f44bc628196540e750309ae243bc6e22668b42159cbf7bb8a3f
+  sha256: e546713c52c9a4fdc7ae5dfdfdecb29dcad0b4d0c96b0267c57bd749cf116050
 ---
 # Inkling 2 Small
 
 <!-- BEGIN GENERATED: docs:policy-banner -->
-!!! note "Unreleased draft (`main`)"
-    These pages describe the `main` branch prior to the next policy release. At release time, every table, anchor, and code link is frozen to `eval-policy-<version>`.
+!!! info "Pending release: `marin-2026-12-10`"
+    This documentation describes evaluation policy [`marin-2026-12-10`](../policies/marin-2026-12-10.md). Code links point to `main`.
 <!-- END GENERATED: docs:policy-banner -->
 
 ## Overview
@@ -33,8 +33,9 @@ code_anchors:
 | Reasoning parser | `inkling` |
 | Tool-call parser | `inkling` |
 | Multimodal limits | `{"image":0}` |
+| Extra vLLM args | `--default-chat-template-kwargs` `{"reasoning_effort":"xhigh"}` |
 | Thinking-off override | `reasoning_effort=none` |
-| Agent kwargs | `thinking_format=chat-template` |
+| Agent kwargs | `thinking_format=chat-template`, `interleaved_thinking=True` |
 <!-- END GENERATED: model:inkling-2-small -->
 
 ## Serving Rationale
@@ -43,7 +44,7 @@ Inkling 2 Small serves text-only on one 4x GB200 node at TP4 and `max_model_len:
 
 ## Reasoning & Sampling
 
-- **Thinking-on / agent / Pi:** `reasoning_effort: high` (template default; scale runs from `none` to `max`).
+- **Thinking-on / agent / Pi:** `reasoning_effort: xhigh` (configured via `--default-chat-template-kwargs`; scale runs from `none` to `max`).
 - **Thinking-off:** `reasoning_effort: none` via `thinking_off_template_kwargs` (genuinely disables reasoning).
 
 ## Known Caveats
