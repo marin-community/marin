@@ -5,6 +5,7 @@
 
 import json
 from collections.abc import Mapping
+from functools import partial
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
@@ -27,7 +28,8 @@ REVISION = "05bbaf03bac608e804efc86c5f8bf99844f2d197"
 SCORER_REVISION = "39d2bde61e426f93e4bc00c0255fc1d839f859e6"
 # The Cascade-2 subsets the Atlas serves: the agentic pair, plus the two mixed
 # subsets whose supported components share this module's verifier contracts.
-ATLAS_V49_SUBSETS = ("IF-RL", "SWE-RL", "MOPD", "multi-domain-RL")
+IF_RL_SUBSET = "IF-RL"
+ATLAS_V49_SUBSETS = (IF_RL_SUBSET, "SWE-RL", "MOPD", "multi-domain-RL")
 IF_AGENT = "instruction_following_simple_agent"
 SUPPORTED_AGENTS = (MCQA_AGENT, STRUCTURED_OUTPUTS_AGENT, MATH_AGENT, IF_AGENT)
 RUBRIC = """
@@ -171,9 +173,14 @@ def _ifeval_constraints(data: Mapping[str, Any]) -> tuple[Constraint, ...] | Imp
     return constraints
 
 
-def _convert_if_rl(row: RawRow) -> NormalizedTask | ImportRejection:
-    """Convert an instruction-following row to the Apache-2.0 verifyit IFEval verifier."""
-    if (drop := _if_rl_drop(row.data)) is not None:
+def _convert_if_rl(row: RawRow, subset: str) -> NormalizedTask | ImportRejection:
+    """Convert an instruction-following row to the Apache-2.0 verifyit IFEval verifier.
+
+    ``QC155_IF_RL_DROPS`` records the defects the IF-RL review measured, so only that subset's rows
+    are dropped by it. The same instruction-following shape appears in the mixed subsets, and an id
+    collision there is not evidence about that row.
+    """
+    if subset == IF_RL_SUBSET and (drop := _if_rl_drop(row.data)) is not None:
         return drop
     request = text_request(row.data, (IF_AGENT,))
     if isinstance(request, ImportRejection):
@@ -185,10 +192,10 @@ def _convert_if_rl(row: RawRow) -> NormalizedTask | ImportRejection:
     return blend_task(row, request, package, answer_format=StatedFormat())
 
 
-def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
+def convert(row: RawRow, context: ConversionContext, *, subset: str) -> NormalizedTask | ImportRejection:
     agent = row.data["agent_ref"]["name"]
     if agent == IF_AGENT:
-        return _convert_if_rl(row)
+        return _convert_if_rl(row, subset)
     if agent == "swe_agents_train":
         return unsupported(
             "swe_workspace_reconstruction_required",
@@ -234,8 +241,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 source=HfSource(
                     "nvidia/Nemotron-Cascade-2-RL-data", REVISION, (f"{subset}/train.jsonl",), SourceFormat.JSONL
                 ),
-                convert=convert,
-                version="2027.01.01.1",
+                convert=partial(convert, subset=subset),
+                version="2027.01.02.1",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=Controls(),
