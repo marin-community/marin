@@ -5,7 +5,7 @@
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +25,8 @@ from experiments.datakit.decontam import pinned_references
 from experiments.datakit.decontam.items import coverage_rows, item_row
 from experiments.datakit.decontam.pinned_references import (
     ReferenceFile,
+    TextPolicy,
+    load_reference_catalog,
     prepare_references,
     reference_catalog,
     reference_records,
@@ -33,6 +35,7 @@ from experiments.datakit.decontam.pinned_references import (
 
 SAMPLES = json.loads(Path(__file__).with_name("fixtures").joinpath("reference_samples.json").read_text())
 SOURCES = reference_catalog()
+TASK_SOURCE = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
 
 
 @pytest.fixture(scope="module")
@@ -72,8 +75,36 @@ def test_benchmark_problem_copy_reaches_stage_two(name, stage_one_candidates):
     assert name in stage_one_candidates[name]
 
 
+def test_published_eval_tasks_supply_only_prompt_text(tmp_path, monkeypatch):
+    source = TASK_SOURCE
+    sample = SAMPLES[source.name]
+    raw = tmp_path / "tasks.parquet"
+    pq.write_table(pa.Table.from_pylist([{"task_id": "benchmark-row", "task_json": sample["row"]["task_spec"]}]), raw)
+    pin = replace(
+        source,
+        benchmark=None,
+        policy=TextPolicy.TASK_JSON,
+        file=ReferenceFile(path=raw.name, sha256=hashlib.sha256(raw.read_bytes()).hexdigest()),
+        expected_records=1,
+    )
+    monkeypatch.setattr(pinned_references, "hf_hub_download", lambda *args, **kwargs: str(raw))
+
+    catalog = tmp_path / "sources.json"
+    catalog.write_text(json.dumps([asdict(pin)]))
+    fingerprint = reference_sources_sha256((pin,))
+    sources = load_reference_catalog(str(catalog), fingerprint)
+    manifest = prepare_references(str(tmp_path / "release"), sources)
+
+    catalog.write_text(json.dumps([asdict(replace(pin, revision="changed-revision"))]))
+    with pytest.raises(ValueError, match="does not match its SHA-256 pin"):
+        load_reference_catalog(str(catalog), fingerprint)
+
+    artifact = tmp_path / "release" / manifest["benchmarks"][0]["artifact"]
+    assert pq.read_table(artifact).to_pylist() == [{"id": f"{source.name}:benchmark-row", "text": sample["text"]}]
+
+
 def test_empty_configured_family_does_not_publish_manifest(tmp_path, monkeypatch):
-    source = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
+    source = TASK_SOURCE
     raw = tmp_path / "input.parquet"
     pq.write_table(pa.Table.from_pylist([SAMPLES[source.name]["row"]]), raw)
     source = replace(
@@ -89,7 +120,7 @@ def test_empty_configured_family_does_not_publish_manifest(tmp_path, monkeypatch
 
 
 def test_changed_reference_bytes_are_rejected_before_the_item_table_is_built(tmp_path, monkeypatch):
-    source = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
+    source = TASK_SOURCE
     raw = tmp_path / "input.parquet"
     pq.write_table(pa.Table.from_pylist([SAMPLES[source.name]["row"]]), raw)
     source = replace(
@@ -109,7 +140,7 @@ def test_changed_reference_bytes_are_rejected_before_the_item_table_is_built(tmp
 
 
 def test_source_pin_update_cannot_reuse_sealed_reference_release(tmp_path, monkeypatch):
-    source = next(source for source in SOURCES if source.name == "micro210-gsm8k-0shot")
+    source = TASK_SOURCE
     raw = tmp_path / "input.parquet"
     pq.write_table(pa.Table.from_pylist([SAMPLES[source.name]["row"]]), raw)
     source = replace(

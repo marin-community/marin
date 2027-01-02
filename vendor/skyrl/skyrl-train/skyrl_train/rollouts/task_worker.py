@@ -876,8 +876,12 @@ class TaskRolloutWorkerSpec:
         judge_config = task_sessions.get("remote_judge")
         judge = None
         if judge_config is not None:
-            settings = RemoteJudgeSettings(**dict(judge_config))
-            judge = JudgeConnection(settings.base_url, require_secret(settings.api_key_env))
+            judge_options = OmegaConf.to_container(judge_config, resolve=True)
+            assert isinstance(judge_options, dict)
+            settings = RemoteJudgeSettings(**judge_options)
+            judge = JudgeConnection(
+                settings.base_url, require_secret(settings.api_key_env), extra_body=settings.extra_body
+            )
         runner_config = self.config.generator
         if bool(runner_config.get("loop_judge", {}).get("enabled", False)) and judge is None:
             raise ValueError(

@@ -1,23 +1,20 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Prepare pinned Micro210, SWE-bench test and long-loop holdout references."""
+"""Prepare pinned benchmark and holdout references for Datakit decontamination."""
 
 import argparse
 import hashlib
-import io
 import json
 import logging
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import Any
 
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from marin.datakit.decon_keys import WINDOW, text_stream
-from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.log_setup import configure_logging
@@ -27,11 +24,13 @@ from experiments.datakit.decontam.prepare_eval_corpus import _write_json, _write
 COVERAGE_VERSION = "atlas-benchmark-references-v1"
 COVERAGE_RELATIVE = f"datakit/decontam/evals/{COVERAGE_VERSION}"
 COVERAGE_MANIFEST = "_manifest.json"
+RECORD_ID_COLUMNS = ("task_id", "instance_id", "id")
 
 
 class TextPolicy(StrEnum):
     PROBLEM = "problem"
     TASK_SPEC = "task_spec"
+    TASK_JSON = "task_json"
 
 
 @dataclass(frozen=True)
@@ -141,6 +140,26 @@ def reference_sources_sha256(sources: tuple[ReferenceSource, ...]) -> str:
     return hashlib.sha256(content.encode()).hexdigest()
 
 
+def load_reference_catalog(uri: str, expected_sha256: str) -> tuple[ReferenceSource, ...]:
+    """Read a published catalog and verify the pins and extraction policies together."""
+    records = json.loads(StoragePath(uri).read_text())
+    sources = tuple(
+        ReferenceSource(
+            name=row["name"],
+            repository=row["repository"],
+            revision=row["revision"],
+            file=ReferenceFile(**row["file"]),
+            expected_records=row["expected_records"],
+            policy=TextPolicy(row["policy"]),
+            benchmark=row.get("benchmark"),
+        )
+        for row in records
+    )
+    if reference_sources_sha256(sources) != expected_sha256:
+        raise ValueError(f"Reference source catalog does not match its SHA-256 pin: {uri}")
+    return sources
+
+
 def _field_text(value: Any) -> str:
     if isinstance(value, str):
         return value.strip()
@@ -153,7 +172,7 @@ def _field_text(value: Any) -> str:
 
 def _record_identifier(row: dict[str, Any], index: int, spec: dict[str, Any] | None) -> str:
     """Trace a record to its task: id columns first, then the TaskSpec payload."""
-    for column in ("task_id", "instance_id", "id"):
+    for column in RECORD_ID_COLUMNS:
         if row.get(column):
             return str(row[column])
     if spec is not None and spec.get("id"):
@@ -166,7 +185,7 @@ def reference_records(rows: Iterator[dict[str, Any]], source: ReferenceSource) -
     for index, row in enumerate(rows):
         if source.benchmark is not None and row["benchmark"] != source.benchmark:
             continue
-        spec = json.loads(row["task_spec"]) if source.policy == TextPolicy.TASK_SPEC else None
+        spec = json.loads(row[source.policy]) if source.policy in (TextPolicy.TASK_SPEC, TextPolicy.TASK_JSON) else None
         if spec is not None:
             events = spec["context"]["events"]
             text = "\n\n".join(
@@ -183,16 +202,23 @@ def reference_records(rows: Iterator[dict[str, Any]], source: ReferenceSource) -
 
 def _reference_rows(source: ReferenceSource) -> Iterator[dict[str, Any]]:
     if source.repository.startswith("s3://"):
-        fs, key = filesystem_for(prefix_join(source.repository, source.file.path))
-        with fs.open(key, "rb") as stream:
-            content = stream.read()
+        path = StoragePath(prefix_join(source.repository, source.file.path))
     else:
-        path = hf_hub_download(source.repository, source.file.path, repo_type="dataset", revision=source.revision)
-        content = Path(path).read_bytes()
-    if hashlib.sha256(content).hexdigest() != source.file.sha256:
-        raise ValueError(f"{source.name}: source SHA-256 differs from its pin")
-    for batch in pq.ParquetFile(io.BytesIO(content)).iter_batches(batch_size=256):
-        yield from batch.to_pylist()
+        cached = hf_hub_download(source.repository, source.file.path, repo_type="dataset", revision=source.revision)
+        path = StoragePath(cached)
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != source.file.sha256:
+            raise ValueError(f"{source.name}: source SHA-256 differs from its pin")
+        stream.seek(0)
+        parquet = pq.ParquetFile(stream)
+        columns = None
+        if source.policy is not TextPolicy.PROBLEM:
+            columns = (
+                source.policy.value,
+                *(name for name in (*RECORD_ID_COLUMNS, "benchmark") if name in parquet.schema_arrow.names),
+            )
+        for batch in parquet.iter_batches(batch_size=32, columns=columns):
+            yield from batch.to_pylist()
 
 
 def prepare_references(output_root: str, sources: tuple[ReferenceSource, ...]) -> dict[str, Any]:
@@ -235,10 +261,15 @@ def prepare_references(output_root: str, sources: tuple[ReferenceSource, ...]) -
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-root", default=prefix_join(marin_prefix(), COVERAGE_RELATIVE))
+    parser.add_argument("--output-root")
+    parser.add_argument("--source-catalog", nargs=2, metavar=("URI", "SHA256"))
     args = parser.parse_args()
+    default_root = prefix_join(marin_prefix(), COVERAGE_RELATIVE)
+    if args.source_catalog and (not args.output_root or StoragePath(args.output_root) == StoragePath(default_root)):
+        parser.error("--source-catalog requires an --output-root distinct from the built-in coverage release")
     configure_logging(logging.INFO)
-    prepare_references(args.output_root, reference_catalog())
+    sources = load_reference_catalog(*args.source_catalog) if args.source_catalog else reference_catalog()
+    prepare_references(args.output_root or default_root, sources)
 
 
 if __name__ == "__main__":
