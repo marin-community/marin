@@ -36,6 +36,7 @@ class ResponsesServer(ThreadingHTTPServer):
 
     requests: list[dict]
     reply: str
+    finish_reason = "stop"
 
 
 class ResponsesHandler(BaseHTTPRequestHandler):
@@ -43,7 +44,11 @@ class ResponsesHandler(BaseHTTPRequestHandler):
         server: ResponsesServer = self.server  # pyrefly: ignore[bad-assignment]
         server.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         if self.path.endswith("/chat/completions"):
-            choice = {"index": 0, "message": {"role": "assistant", "content": server.reply}, "finish_reason": "stop"}
+            choice = {
+                "index": 0,
+                "message": {"role": "assistant", "content": server.reply},
+                "finish_reason": server.finish_reason,
+            }
             response = {"id": "chatcmpl-fixture", "object": "chat.completion", "created": 0, "model": "judge"}
             body = json.dumps({**response, "choices": [choice]}).encode()
         else:
@@ -54,6 +59,8 @@ class ResponsesHandler(BaseHTTPRequestHandler):
                 "content": [{"type": "output_text", "text": server.reply}],
             }
             output = {"id": "resp-fixture", "status": "completed", "error": None, "output": [message]}
+            if server.finish_reason == "length":
+                output.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
             body = json.dumps(output).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -196,3 +203,23 @@ def test_bixbench_judges_an_empty_answer_and_scores_a_missing_one_zero(judge_ser
     assert (empty.status, empty.reward) == (Outcome.GRADED, 0.0)
     [request] = judge_server.requests
     assert "\nProposed answer: \nYou must respond" in request["messages"][1]["content"]
+
+
+@pytest.mark.parametrize(
+    "directory,build_rule,candidate,verdict",
+    [
+        (SIMPLEQA, simpleqa_answer, b"Michio Sugeno", "A"),
+        (FINANCEAGENT, financeagent_answer, b"CAGR: 30%", '{"judgment":"CORRECT"}'),
+        (BIXBENCH, bixbench_answer, b"<answer>0.0002</answer>", '{"binary_score":true}'),
+    ],
+)
+def test_harbor_judge_rejects_length_stopped_verdict(judge_server, directory, build_rule, candidate, verdict):
+    rule = build_rule(directory)
+    judge_server.reply = verdict
+    judge_server.finish_reason = "length"
+
+    result = grade(directory, rule, {rule.path: candidate}, judge_server)
+
+    assert (result.status, result.reward) == (Outcome.INFRA_ERROR, None)
+    assert result.detail["finish_reason"] in {"length", "incomplete"}
+    assert len(judge_server.requests) == 1

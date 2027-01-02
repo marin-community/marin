@@ -13,7 +13,7 @@ the judge, including empty and exact candidates.
 
 import json
 
-from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeLengthStopPolicy, JudgeSpec
 
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.
@@ -332,7 +332,13 @@ FACTS_PARAMETRIC_OUTPUT_LINE = (
 
 
 def classification_spec(
-    question: str, reference: str, template: str, labels: tuple[str, str, str], *, model: str
+    question: str,
+    reference: str,
+    template: str,
+    labels: tuple[str, str, str],
+    *,
+    model: str,
+    on_length_stop: JudgeLengthStopPolicy,
 ) -> JudgeSpec:
     """Map complete source labels to all classification observations."""
     correct, incorrect, not_attempted = labels
@@ -359,6 +365,7 @@ def classification_spec(
         label_case="upper",
         max_completion_tokens=2048,
         completion_policy=JudgeCompletionPolicy.CONTENT,
+        on_length_stop=on_length_stop,
         request_timeout=60,
         transport_attempts=3,
         transport_budget=180,
@@ -375,6 +382,7 @@ def financebench_spec(question: str, answer: str) -> JudgeSpec:
         ("correct", "incorrect", "not_attempted"),
         # Use the judge deployment selected by the evaluation launcher.
         model="",
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
     )
 
 
@@ -385,6 +393,7 @@ def simpleqa_spec(question: str, answer: str) -> JudgeSpec:
         SIMPLEQA_GRADER_TEMPLATE.replace("{target}", "{reference}").replace("{predicted_answer}", "{candidate}"),
         ("A", "B", "C"),
         model=DEFAULT_JUDGE_MODEL,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
     )
 
 
@@ -398,6 +407,7 @@ def simpleqa_verified_spec(question: str, answer: str) -> JudgeSpec:
         ("A", "B", "C"),
         # Use the judge deployment selected by the evaluation launcher.
         model="",
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
     )
 
 
@@ -440,6 +450,7 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         label_case="upper",
         label_scan="pattern",
         verdict_patterns=(FACTS_PARAMETRIC_OUTPUT_LINE,),
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=300,
         transport_attempts=3,
         transport_budget=600,

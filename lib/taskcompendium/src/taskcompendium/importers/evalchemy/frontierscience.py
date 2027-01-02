@@ -8,7 +8,7 @@ from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
 from verifyit.modes.grade_judge import judge_call_window
-from verifyit.spec import EmptyOutputPolicy, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeLengthStopPolicy, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, source_evidence
 from taskcompendium.convert.script_grader import GRADE_ARGV, grade_script
@@ -53,6 +53,7 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
         reasoning_effort="high",
         prompt_template=_OLYMPIAD_PROMPT,
         max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         exact_gate=False,
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
@@ -71,6 +72,7 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         reasoning_effort="high",
         prompt_template=_RESEARCH_PROMPT,
         max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        on_length_stop=JudgeLengthStopPolicy.UNSCORED,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         exact_gate=False,
     )

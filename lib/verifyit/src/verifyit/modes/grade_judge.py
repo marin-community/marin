@@ -63,6 +63,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     JudgeCompletionPolicy,
+    JudgeLengthStopPolicy,
     JudgePromptFormat,
     JudgeRuntimeSource,
     JudgeSpec,
@@ -132,6 +133,8 @@ _LABEL_SCAN_PATTERN = "pattern"
 SCORE_PATTERN = re.compile(r"score\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
+
+_LENGTH_FINISH_REASON = "length"
 
 
 @dataclass(frozen=True)
@@ -243,40 +246,36 @@ def judge_reply(
 ) -> JudgeReply:
     """Return the judge's reply to ``messages``, retrying transient transport failures.
 
-    Only the chat completions API with the completed-text policy is supported. An incomplete, empty or
-    refused reply raises ``GradingInfraError``. A supplied ``connection`` names the endpoint and
-    credentials explicitly; without one the ``VERIFYIT_JUDGE_*`` environment supplies them.
+    Only the chat completions API with the completed-text policy is supported. A length stop follows
+    the spec's ``on_length_stop`` policy. An incomplete, empty or refused reply raises
+    ``GradingInfraError``. A supplied ``connection`` names the endpoint and credentials explicitly;
+    without one the ``VERIFYIT_JUDGE_*`` environment supplies them.
     """
     validated_judge_spec(spec)
     if spec.api != "chat_completions" or spec.completion_policy is not JudgeCompletionPolicy.COMPLETED_TEXT:
         raise InvalidTask("judge_reply needs the chat_completions API and the completed_text policy")
     client, model = _client(spec, connection)
+    detail: dict[str, Any] = {}
     try:
         with client.api:
-            completion = _label_completion(
-                spec,
-                client,
-                model,
-                messages,
-                spec.max_completion_tokens,
-                spec.sampling.temperature,
-            )
+            for budget in _completion_budgets(spec):
+                completion = _label_completion(spec, client, model, messages, budget, spec.sampling.temperature)
+                detail = {
+                    "model": model,
+                    "response_model": completion.response_model,
+                    "response_id": completion.response_id,
+                    "finish_reason": completion.finish_reason,
+                    "transport_attempts": completion.transport_attempts,
+                    "usage": completion.usage,
+                    "response_message": completion.response_message,
+                }
+                if not completion.incomplete:
+                    return JudgeReply(completion.text, detail)
     except GradingInfraError as error:
         raise GradingInfraError(str(error), model=model, **error.detail) from error
     except RuntimeError as error:
         raise GradingInfraError(str(error), model=model) from error
-    detail: dict[str, Any] = {
-        "model": model,
-        "response_model": completion.response_model,
-        "response_id": completion.response_id,
-        "finish_reason": completion.finish_reason,
-        "transport_attempts": completion.transport_attempts,
-        "usage": completion.usage,
-        "response_message": completion.response_message,
-    }
-    if completion.incomplete:
-        raise GradingInfraError("judge completion is incomplete", **detail)
-    return JudgeReply(completion.text, detail)
+    raise GradingInfraError("judge completion is incomplete", **detail)
 
 
 def grade_judge_candidate(
@@ -399,7 +398,12 @@ def _strict_label_answer(
     }
     try:
         return _judged_answer(
-            replace(spec, max_completion_tokens=completion_budget, incomplete_retry_tokens=0),
+            replace(
+                spec,
+                max_completion_tokens=completion_budget,
+                on_length_stop=JudgeLengthStopPolicy.UNSCORED,
+                incomplete_retry_tokens=0,
+            ),
             client,
             model,
             [*messages[:-1], user_message],
@@ -637,7 +641,7 @@ def _label_completion(
             choice = response.choices[0]
             return _LabelCompletion(
                 choice.message.content or "",
-                False,
+                choice.finish_reason == _LENGTH_FINISH_REASON,
                 response.model,
                 response.id,
                 choice.finish_reason,
@@ -649,7 +653,7 @@ def _label_completion(
             )
         try:
             choice = _completion_choice(response)
-            incomplete = choice.finish_reason == "length"
+            incomplete = choice.finish_reason == _LENGTH_FINISH_REASON
             text = (choice.message.content or "") if incomplete else _completed_text(choice)
         except RuntimeError as error:
             raise GradingInfraError(
@@ -940,7 +944,7 @@ def _ask(
                     response=response.model_dump(mode="json"),
                 )
             )
-            if choice.finish_reason == "length":
+            if choice.finish_reason == _LENGTH_FINISH_REASON:
                 if index + 1 < len(budgets):
                     continue
                 raise GradingInfraError("judge completion is incomplete", **_attempt_detail(attempts))
@@ -970,7 +974,7 @@ def _attempt_detail(attempts: tuple[_CompletionAttempt, ...] | list[_CompletionA
 
 
 def _completion_budgets(spec: JudgeSpec) -> tuple[int, ...]:
-    if spec.incomplete_retry_tokens:
+    if spec.on_length_stop is JudgeLengthStopPolicy.RETRY_THEN_UNSCORED:
         return spec.max_completion_tokens, spec.incomplete_retry_tokens
     return (spec.max_completion_tokens,)
 

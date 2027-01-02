@@ -26,7 +26,7 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.models import TaskSpec, VerifyitGrader
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeLengthStopPolicy, JudgeSpec
 
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import standard_judge
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
@@ -86,6 +86,7 @@ def math_proof_judge(prompt: str) -> JudgeSpec:
         criteria=(PROOF_CRITERION,),
         question=prompt,
         max_completion_tokens=JUDGE_MAX_COMPLETION_TOKENS,
+        on_length_stop=JudgeLengthStopPolicy.RETRY_THEN_UNSCORED,
         incomplete_retry_tokens=JUDGE_INCOMPLETE_RETRY_TOKENS,
     )
 

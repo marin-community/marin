@@ -5,7 +5,7 @@
 
 import json
 
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeLengthStopPolicy, JudgeSpec
 
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
@@ -120,6 +120,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             },
             label_scan="whole",
             label_case="upper",
+            on_length_stop=JudgeLengthStopPolicy.UNSCORED,
             max_completion_tokens=OLYMPIAD_JUDGE_MAX_COMPLETION_TOKENS,
         )
         if judged

@@ -24,6 +24,7 @@ from verifyit.spec import (
     Constraint,
     ExtractGroup,
     JudgeCompletionPolicy,
+    JudgeLengthStopPolicy,
     JudgePromptFormat,
     JudgeSpec,
     StripOuterWhitespace,
@@ -60,6 +61,8 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
         raise InvalidTask("chat template options require Chat Completions")
     if not isinstance(spec.completion_policy, JudgeCompletionPolicy):
         raise InvalidTask("Unknown judge completion policy")
+    if not isinstance(spec.on_length_stop, JudgeLengthStopPolicy):
+        raise InvalidTask("Unknown judge length-stop policy")
     if not isinstance(spec.prompt_format, JudgePromptFormat):
         raise InvalidTask("Unknown judge prompt format")
     if spec.prompt_format is JudgePromptFormat.JSON and spec.rubric != RUBRIC_LABELS:
@@ -115,8 +118,11 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
             raise InvalidTask("judge token budgets must be nonnegative integers")
     if spec.max_completion_tokens == 0:
         raise InvalidTask("judge token budget must be positive")
-    if spec.incomplete_retry_tokens and spec.incomplete_retry_tokens <= spec.max_completion_tokens:
-        raise InvalidTask("retry token budget must exceed the initial budget")
+    if spec.incomplete_retry_tokens and spec.on_length_stop is not JudgeLengthStopPolicy.RETRY_THEN_UNSCORED:
+        raise InvalidTask("judge length-stop policy must be retry_then_unscored to use a retry budget")
+    if spec.on_length_stop is JudgeLengthStopPolicy.RETRY_THEN_UNSCORED:
+        if spec.incomplete_retry_tokens <= spec.max_completion_tokens:
+            raise InvalidTask("retry token budget must exceed the initial budget")
     if (
         isinstance(spec.request_timeout, bool)
         or not isinstance(spec.request_timeout, (int, float))
