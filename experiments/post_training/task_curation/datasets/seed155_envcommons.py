@@ -78,23 +78,32 @@ TDC_REVISION = "97fe8cb2e2a2fda49671ed09e778bfa298396953"
 TDC_INPUT = "tdc"
 ADME_TRAIN_SHA256 = "c8cc17f36fe94cc7e2c144c709de8a9732f698b3e3b6a466733114737ea09dce"
 BIO_TRAIN_SHA256 = "6df50c6e8bbb59a5fd5d520536b7563c66ab67ea31ce41609e161372354cf415"
-VERSION = "2026.12.25.1"
+VERSION = "2026.12.31.1"
 RESOLVED_AT = "2026-12-25T12:00:00+00:00"
 ENIGMA_GRADE_SCRIPT = Path(__file__).with_name("enigma_decrypt_grade.py")
 ENIGMA_WORKSPACE = "/workspace"
 ENIGMA_SUBMISSION = f"{ENIGMA_WORKSPACE}/submit_key.json"
-ENIGMA_DOCKERFILE = f"""FROM python:3.12.13-bookworm
+ENIGMA_DOCKERFILE = f"""FROM python:3.12.13-bookworm AS generator
 RUN apt-get update \\
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl \\
  && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL "{ENIGMA_URL}" -o /tmp/enigma.tgz \\
  && echo "{ENIGMA_TARBALL_SHA256}  /tmp/enigma.tgz" | sha256sum -c - \\
  && tar -xzf /tmp/enigma.tgz -C /tmp \\
- && mkdir -p /opt/enigma \\
- && cp -a /tmp/EnigmaDecrypt-{ENIGMA_REVISION}/. /opt/enigma/ \\
  && pip install --no-cache-dir numpy scipy \\
- && cd /opt/enigma && python -c "import tasks; open('/opt/german_sample.txt', 'w').write(tasks.sample_text())" \\
- && rm -rf /tmp/enigma.tgz /tmp/EnigmaDecrypt-{ENIGMA_REVISION}
+ && cd /tmp/EnigmaDecrypt-{ENIGMA_REVISION} \\
+ && python -c "import tasks; open('/opt/german_sample.txt', 'w').write(tasks.sample_text())" \\
+ && rm -f /tmp/enigma.tgz
+
+# The task discloses its (level, seed) id, so the released generator must not reach the agent: only the
+# reference simulator and the style sample ship, never tasks.py or german.py, which rebuild the key.
+FROM python:3.12.13-bookworm
+RUN apt-get update \\
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \\
+ && rm -rf /var/lib/apt/lists/* \\
+ && pip install --no-cache-dir numpy scipy
+COPY --from=generator /opt/german_sample.txt /opt/german_sample.txt
+COPY --from=generator /tmp/EnigmaDecrypt-{ENIGMA_REVISION}/enigma_machine.py /opt/enigma/enigma_machine.py
 WORKDIR {ENIGMA_WORKSPACE}
 """
 ENIGMA_BUILD = DockerBuildContext(files=(inline_resource("Dockerfile", ENIGMA_DOCKERFILE.encode()),))

@@ -55,7 +55,7 @@ TASK_IMAGE_TOML = TASK_TOML.replace(
 )
 
 
-def _row(files: Mapping[str, str], *, name: str = "cooling-water-flush-plan") -> RawRow:
+def _row(files: Mapping[str, str], *, name: str = "fixture-task") -> RawRow:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as package:
         for path, content in sorted(files.items()):
@@ -145,6 +145,19 @@ def test_the_packages_own_tests_grade_in_their_own_verifier_machine(monkeypatch)
         "/logs/verifier/reward.json",
         "/logs/verifier/reward.txt",
     ]
+
+
+def test_a_mapped_package_pins_its_persisted_verifier_image(monkeypatch):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    task = tasks.convert_ple_package(_row(CONVERTIBLE, name="cooling-water-flush-plan"), ConversionContext({}, None))
+
+    assert isinstance(task, TaskSpec)
+    assert isinstance(task.grader, ScriptGrader)
+    assert isinstance(task.grader.placement, GraderMachine)
+    verifier = task.grader.placement.environment
+    assert verifier.docker_image == tasks.VERIFIER_IMAGES["cooling-water-flush-plan"]
+    assert verifier.docker_build is None
+    assert verifier.working_directory == "/filesystem"
 
 
 def test_a_package_graded_in_an_image_built_from_the_task_image_defers(monkeypatch):
