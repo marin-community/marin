@@ -36,7 +36,7 @@ caller's complete vocabulary and architecture configuration.
 
 The [base installation](../Installation.md#installing-as-a-library) supports
 `NativeLlamaConfig.build` and `NativeLlamaModel.next_token_loss` directly.
-Pass `layout=config.array_layout` to `Trainer` to use explicit JAX sharding
+`Trainer` uses explicit JAX sharding by default
 with or without the `named` extra. Build the model inside the trainer context
 so it uses `trainer.device_mesh`. The loader shards the leading batch dimension
 according to `TrainerConfig.mesh`. Use `trainer.data_loader(dataset)` for training
@@ -48,5 +48,5 @@ through `Trainer`, and verifies that checkpoint restore preserves the training
 state and its shardings.
 
 Install the `named` extra for the general training and evaluation entry points,
-the named model interface, and block RMS clipping. Native Llama does not support
+and the named model interface. Native Llama does not support
 `xla_flash`, even with the `named` extra installed.
