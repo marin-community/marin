@@ -116,19 +116,20 @@ function usePrefersDark() {
   return dark;
 }
 
-export default function TeacherMatrixView({ apiGet, navigate }) {
+export default function TeacherMatrixView({ apiGet, navigate, indexVersion, indexFailed }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [selectedArea, setSelectedArea] = useState('all');
   const [showRetired, setShowRetired] = useState(false);
   const [hiddenTeachers, setHiddenTeachers] = useState(() => new Set());
-  const [tooltip, setTooltip] = useState(null);
+  const [hover, setHover] = useState(null);
   const dark = usePrefersDark();
 
   useEffect(() => {
     const ctrl = new AbortController();
     apiGet('teacher-matrix', null, ctrl.signal)
       .then((d) => {
+        if (ctrl.signal.aborted) return;
         setData(d);
         setError(null);
       })
@@ -136,7 +137,7 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
         if (!ctrl.signal.aborted) setError(err.message);
       });
     return () => ctrl.abort();
-  }, [apiGet]);
+  }, [apiGet, indexVersion, indexFailed]);
 
   const allTeachers = data?.teachers || [];
   const hasRetired = useMemo(() => allTeachers.some((t) => t.retired), [allTeachers]);
@@ -217,20 +218,28 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
     return groups;
   }, [data, selectedArea, visibleTeachers]);
 
-  const handleCellEnter = (e, srcRow, teacherMeta, cell, isBest) => {
+  const tooltipRow = hover && groupedAreas.find((group) => group.area === hover.area)
+    ?.rows.find((row) => row.source === hover.source);
+  const tooltipTeacher = hover && visibleTeachers.find((teacher) => teacher.teacher === hover.teacher);
+  const tooltipCell = tooltipRow?.cells?.[tooltipTeacher?.teacher];
+  const tooltip = tooltipCell && {
+    ...hover,
+    teacher: tooltipTeacher.display_name,
+    isBest: tooltipRow._bestSet.has(tooltipTeacher.teacher),
+    cell: tooltipCell,
+  };
+
+  const handleCellEnter = (e, srcRow, teacherMeta) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const x = Math.min(window.innerWidth - 260, Math.max(12, rect.left + rect.width / 2 - 120));
-    const y = rect.top > 130 ? rect.top - 10 : rect.bottom + 10;
     const above = rect.top > 130;
-    setTooltip({
+    setHover({
       x,
-      y,
+      y: above ? rect.top - 10 : rect.bottom + 10,
       above,
       source: srcRow.source,
-      teacher: teacherMeta.display_name,
-      retired: teacherMeta.retired,
-      cell,
-      isBest,
+      area: srcRow.area,
+      teacher: teacherMeta.teacher,
     });
   };
 
@@ -244,6 +253,12 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
   return (
     <div className="card matrix-card">
       <div className="matrix-toolbar">
+        <span className="muted">
+          {data.as_of
+            ? <>As of <time dateTime={data.as_of}>{data.as_of.replace('T', ' ').slice(0, 19)} UTC</time></>
+            : 'Waiting for the index'}
+          {data.as_of && !data.archive_readable && ' · index refresh incomplete'}
+        </span>
         <div className="matrix-legend" aria-label="Reward heatmap legend">
           <span className="matrix-legend-item">
             <span className="matrix-legend-label">0%</span>
@@ -306,7 +321,7 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
         })}
       </div>
 
-      <div className="matrix-scroll" onMouseLeave={() => setTooltip(null)}>
+      <div className="matrix-scroll" onMouseLeave={() => setHover(null)}>
         <table className="matrix-table">
           <thead>
             <tr>
@@ -332,7 +347,7 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
                 dark={dark}
                 navigate={navigate}
                 onCellEnter={handleCellEnter}
-                onCellLeave={() => setTooltip(null)}
+                onCellLeave={() => setHover(null)}
               />
             ))}
           </tbody>
@@ -370,7 +385,7 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
           {tooltip.cell.eligible ? (
             <>
               <div className="matrix-tooltip-grid">
-                <span>Reward</span>
+                <span>Mean reward</span>
                 <strong>{pct1(tooltip.cell.mean_reward)}</strong>
                 <span>95% CI</span>
                 <strong>
@@ -378,7 +393,7 @@ export default function TeacherMatrixView({ apiGet, navigate }) {
                     ? `[${pct1(tooltip.cell.ci_low)}, ${pct1(tooltip.cell.ci_high)}] (±${pct1(tooltip.cell.ci_half)})`
                     : 'n=1'}
                 </strong>
-                <span>Graded</span>
+                <span>Graded tasks</span>
                 <strong>{num.format(tooltip.cell.graded_tasks)}</strong>
               </div>
               {tooltip.cell.ci_half != null && (
@@ -455,7 +470,7 @@ function AreaSection({ group, visibleTeachers, dark, navigate, onCellEnter, onCe
                 <td
                   key={t.teacher}
                   className={`matrix-cell ineligible ${t.retired ? 'retired' : ''}`}
-                  onMouseEnter={(e) => onCellEnter(e, row, t, cell, false)}
+                  onMouseEnter={(e) => onCellEnter(e, row, t)}
                   onMouseLeave={onCellLeave}
                 >
                   {cell.observed_mean_reward != null && (
@@ -474,7 +489,7 @@ function AreaSection({ group, visibleTeachers, dark, navigate, onCellEnter, onCe
                 key={t.teacher}
                 className={`matrix-cell eligible ${isBest ? 'best' : ''} ${wideCi ? 'wide-ci' : ''} ${t.retired ? 'retired' : ''}`}
                 style={style}
-                onMouseEnter={(e) => onCellEnter(e, row, t, cell, isBest)}
+                onMouseEnter={(e) => onCellEnter(e, row, t)}
                 onMouseLeave={onCellLeave}
                 onClick={() => navigate({ view: 'tasks', source: row.source, teacher: t.teacher }, ['task', 'page'])}
               >

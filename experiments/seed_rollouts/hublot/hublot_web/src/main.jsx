@@ -1222,7 +1222,14 @@ function App() {
       </header>
 
       {view === 'overview' && <OverviewPage params={params} navigate={navigate} />}
-      {view === 'matrix' && <TeacherMatrixView apiGet={apiGet} navigate={navigate} />}
+      {view === 'matrix' && (
+        <TeacherMatrixView
+          apiGet={apiGet}
+          navigate={navigate}
+          indexVersion={health?.refresh?.last_refresh_at}
+          indexFailed={Boolean(health?.refresh?.last_error)}
+        />
+      )}
       {view === 'tasks' && <TaskBrowserPage params={params} navigate={navigate} />}
       {view === 'task' && <TaskDetailPage params={params} navigate={navigate} />}
     </div>

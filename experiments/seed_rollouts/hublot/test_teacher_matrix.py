@@ -6,8 +6,13 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 from pathlib import Path
 
+import pytest
+from fastapi.testclient import TestClient
+
+from experiments.seed_rollouts.hublot.hublot_viewer import create_app
 from experiments.seed_rollouts.hublot.store import TEACHER_MATRIX_MIN_TASKS, SeedRolloutStore
 
 
@@ -251,3 +256,45 @@ def test_continuous_reward_ci_area_spread_sort_and_retired_teacher(tmp_path: Pat
     assert adme_cell["ci_half"] == expected_half
     assert adme_cell["ci_low"] == round(0.5 - expected_half, 4)
     assert adme_cell["ci_high"] == round(0.5 + expected_half, 4)
+
+
+def test_matrix_cell_and_watermark_share_a_refresh_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _make_store(tmp_path)
+    source = "fixture"
+    teacher = "deepseek-v4.1-flash-1214"
+    _insert_shard(store, shard_id="s0", mode="chat", teacher=teacher, source=source, n_tasks=3)
+    _insert_rollouts(store, [("first", teacher, "chat", source, 0.0)])
+    connect = store._connect
+    with connect() as writer:
+        writer.execute("INSERT INTO checklist_archive_read VALUES (1, 100, 1)")
+
+    def publish_next_snapshot(statement: str) -> None:
+        if "WITH task_grades" not in statement:
+            return
+        with connect() as writer:
+            writer.execute(
+                """
+                INSERT INTO rollouts (
+                    pool_task_key, teacher, mode, task_id, source, harness,
+                    shard_id, row_index, parquet_path, grade, outcome
+                ) VALUES ('second', ?, 'chat', 'second', ?, 'chat', 's0', 1, 'p1.parquet', 1, 'graded')
+                """,
+                (teacher, source),
+            )
+            writer.execute("UPDATE checklist_archive_read SET read_at = 200 WHERE singleton = 1")
+
+    def connect_with_refresh() -> sqlite3.Connection:
+        conn = connect()
+        conn.set_trace_callback(publish_next_snapshot)
+        return conn
+
+    client = TestClient(create_app(store, tmp_path))
+    with monkeypatch.context() as race:
+        race.setattr(store, "_connect", connect_with_refresh)
+        before = client.get("/api/teacher-matrix").json()
+    after = client.get("/api/teacher-matrix").json()
+
+    old = before["sources"][0]["cells"][teacher]
+    new = after["sources"][0]["cells"][teacher]
+    assert (before["as_of"], old["graded_tasks"], old["observed_mean_reward"]) == ("1970-01-01T00:01:40+00:00", 1, 0.0)
+    assert (after["as_of"], new["graded_tasks"], new["observed_mean_reward"]) == ("1970-01-01T00:03:20+00:00", 2, 0.5)

@@ -3360,6 +3360,8 @@ class SeedRolloutStore:
         ``min(min_tasks, total_tasks_in_source)`` distinct tasks for that source.
         """
         with self._connect() as conn:
+            conn.execute("BEGIN")
+            archive = conn.execute("SELECT read_at, readable FROM checklist_archive_read WHERE singleton = 1").fetchone()
             planned_rows = conn.execute(
                 """
                 SELECT source, teacher, SUM(n_tasks) AS planned_tasks
@@ -3534,6 +3536,8 @@ class SeedRolloutStore:
             "excluded_sft_only": excluded_sft_only,
             "excluded_atlas": excluded_atlas,
             "atlas_revision": ATLAS_SOURCE_REVISION,
+            "as_of": datetime.fromtimestamp(archive["read_at"], UTC).isoformat() if archive else None,
+            "archive_readable": bool(archive and archive["readable"]),
             "refresh": self.status_dict(),
         }
 
