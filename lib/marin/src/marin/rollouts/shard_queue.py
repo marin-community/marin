@@ -139,6 +139,7 @@ class QueueReport:
     unclaimed_tasks: int = 0
     live_leases: int = 0
     unclaimed_archive_resumes: int = 0
+    unclaimed_sources: tuple[str, ...] = ()
 
     @property
     def complete(self) -> bool:
@@ -600,10 +601,12 @@ class TeacherQueue:
                 claimed_by_owner[_owner_name(live_claims[shard_id])] += 1
         unclaimed_ids = planned - done_ids - claimed_ids
         unclaimed_tasks = 0
+        unclaimed_sources = set()
         for entry in entries:
             task_keys = entry.row.get("task_keys")
             if entry.shard_id in unclaimed_ids and isinstance(task_keys, list):
                 unclaimed_tasks += len(task_keys)
+                unclaimed_sources.add(str(entry.row.get("source", "")))
         return QueueReport(
             teacher=self.teacher,
             planned=len(planned),
@@ -615,4 +618,5 @@ class TeacherQueue:
             unclaimed_tasks=unclaimed_tasks,
             live_leases=len(live_claims),
             unclaimed_archive_resumes=len(unclaimed_ids & partial.archive_resumes),
+            unclaimed_sources=tuple(sorted(unclaimed_sources)),
         )

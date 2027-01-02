@@ -55,6 +55,7 @@ from shellbox.backends.daytona.usage_cli import ACCOUNT_LIMITS
 from experiments.seed_rollouts.agentic.daytona_discards import DISCARD_RUNNER, read_discards
 from experiments.seed_rollouts.agentic.queue_runner import (
     CUA_DESKTOP_SOURCE,
+    SANDBOX_ACCOUNTS_BY_SOURCE,
     SourcePin,
     TrialScheduling,
     covered_queue_shards,
@@ -264,6 +265,7 @@ class QueueRunway:
     unclaimed_archive_resumes: int = 0
     release_prefix: str | None = None
     canonical_shards: str | None = None
+    unclaimed_sources: tuple[str, ...] = ()
 
 
 def one_waiting_request_below_half_load(route: Route, load: AliasLoad) -> bool:
@@ -1480,6 +1482,7 @@ def reconcile_queues(
             queue_report.unclaimed_archive_resumes,
             release_prefix,
             snapshot_path,
+            queue_report.unclaimed_sources,
         )
     return queue_reports
 
@@ -1730,6 +1733,15 @@ def run_pass(
         unfenced = unfenced_by_route[route]
         spiking = discards.backoff(route)
         eligible_accounts = discards.eligible_accounts(route, eligible)
+        if queue_state and queue_state.unclaimed_sources:
+            eligible_accounts = tuple(
+                account
+                for account in eligible_accounts
+                if any(
+                    source not in SANDBOX_ACCOUNTS_BY_SOURCE or account in SANDBOX_ACCOUNTS_BY_SOURCE[source]
+                    for source in queue_state.unclaimed_sources
+                )
+            )
         closed_roots = tuple(str(job.job_id) for job, org in unfenced if rl_closed and org == Account.RL)
         healthy_unfenced = [(job, org) for job, org in unfenced if org not in spiking]
         starting = any(

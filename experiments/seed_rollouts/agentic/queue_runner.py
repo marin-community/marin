@@ -66,6 +66,11 @@ from experiments.seed_rollouts.source_holds import (
 
 logger = logging.getLogger("seed-agentic-queue")
 FEEDER_TELEMETRY_SERVICE = "seed155-feeder"
+SWE_REBENCH_SOURCE = "SWE-Rebench v2.1"
+SANDBOX_ACCOUNTS_BY_SOURCE = {
+    CUA_DESKTOP_SOURCE: frozenset({Account.DATA}),
+    SWE_REBENCH_SOURCE: frozenset({Account.DATA, Account.RL}),
+}
 LEASE_REFRESH_SECONDS = 30.0
 DIAGNOSTIC_SECONDS = 600.0
 # A shard that seals with most of its tasks in infra_error is not finished work: the receipt counts as
@@ -343,8 +348,8 @@ def claim_next_shard(
             entry.shard_id not in covered_shards
             and entry.shard_id not in excluded
             and (not sources or source in sources)
-            # The verified CUA snapshot is staged in DATA.
-            and (source != CUA_DESKTOP_SOURCE or arguments.sandbox_org == Account.DATA)
+            # Claim images only on accounts that can start them.
+            and (source not in SANDBOX_ACCOUNTS_BY_SOURCE or arguments.sandbox_org in SANDBOX_ACCOUNTS_BY_SOURCE[source])
             and (
                 not arguments.release_prefix
                 or entry.shard_id in canonical_shards

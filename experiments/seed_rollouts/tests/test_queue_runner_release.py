@@ -278,13 +278,20 @@ def test_cua_retry_admission_uses_only_the_proved_regional_image_pool():
     )
 
 
-def test_cua_snapshot_claim_uses_its_prepared_account(tmp_path):
+@pytest.mark.parametrize(
+    ("source", "other_account", "available_account"),
+    [
+        (queue_runner.CUA_DESKTOP_SOURCE, "rl", "data"),
+        (queue_runner.SWE_REBENCH_SOURCE, "eval", "rl"),
+    ],
+)
+def test_claim_uses_the_account_with_image_access(tmp_path, source, other_account, available_account):
     queue = TeacherQueue(str(tmp_path), "fixture-teacher")
     queue.publish(
         [
             {
-                "shard_id": "cua",
-                "source": queue_runner.CUA_DESKTOP_SOURCE,
+                "shard_id": "prepared-image",
+                "source": source,
                 "region": "cw-us-east-02a",
                 "pool_revision": queue_runner.CUA_DESKTOP_POOL_REVISION,
                 "pool": queue_runner.CUA_DESKTOP_POOLS["cw-us-east-02a"],
@@ -301,10 +308,10 @@ def test_cua_snapshot_claim_uses_its_prepared_account(tmp_path):
         allow_blocked_source=False,
         region="cw-us-east-02a",
         out_root=str(tmp_path),
-        sandbox_org="eval",
+        sandbox_org=other_account,
     )
     assert queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, {}) is None
-    args.sandbox_org = "data"
+    args.sandbox_org = available_account
     claim = queue_runner.claim_next_shard(args, queue, "/fixture/claimant", frozenset(), {}, {})
-    assert claim is not None and claim.shard_id == "cua"
+    assert claim is not None and claim.shard_id == "prepared-image"
     claim.release()
