@@ -797,15 +797,21 @@ def test_language_mixing_removes_empty_interior_user_turns(staged):
             "ultra_sft_step3200_instruction_following",
             {"instruction_id_list": ["startend:end_checker"], "kwargs": [{"end_phrase": "Sincerely."}]},
             [],
-            CheckStatus.FAIL,
+            CheckStatus.PASS,
         ),
         ("ultra_sft_step3200_multichallenge_len40k", {}, ["SCORE: 0", "SCORE: 1"], CheckStatus.PASS),
     ],
     ids=["instruction-remote-verdict", "instruction-local-gate", "multichallenge-mixed-polarity"],
 )
-def test_judge_controls_require_remote_verdicts_and_score_the_declared_probe(
+def test_judge_controls_score_the_declared_probe_and_only_a_positive_one_needs_a_remote_verdict(
     staged, review_server, path, overrides, replies, expected
 ):
+    """A negative control earns its zero from whichever gate decides it; a positive one must reach a remote verdict.
+
+    The local-gate case constrains the reply so the task's own end-phrase check rejects the empty
+    submission before any judge call, which is exactly the zero the control asks for. Only a control
+    that must score above zero has to prove the grader reached the model.
+    """
     review_server.judge_replies = [JudgeReply(reply) for reply in replies]
     task = task_for(path, staged, **overrides)
     controls = RECIPES[pipeline_name("rlvr2", path)].controls

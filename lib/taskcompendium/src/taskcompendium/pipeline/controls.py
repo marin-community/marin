@@ -361,6 +361,11 @@ async def _control(
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
         and "model" not in (grade.detail or {})
     ):
+        # A negative control whose empty submission is rejected by a deterministic local gate
+        # (EmptyOutputPolicy.ZERO / constraints) earned its required zero without a remote call. Only
+        # a positive control has to prove the grader reached a remote verdict.
+        if expected == 0.0 and grade.reward == 0.0:
+            return control_result(grade, name, expected)
         return CheckResult(
             check=name,
             status=CheckStatus.FAIL,

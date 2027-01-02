@@ -26,24 +26,29 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from shellbox.machine import Machine as ShellboxMachine
-from verifyit.spec import SchemaFormat
+from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec, SchemaFormat
 
 from taskcompendium.convert.answers import (
     json_schema_task,
     numeric_answer_task,
 )
+from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
     ArtifactKind,
+    ConversationInput,
     EnvironmentRequirements,
     ExitCodeReward,
     GraderMachine,
     NoGrader,
+    PlainText,
     ResourceGroups,
     ScriptGrader,
     Source,
     TaskSpec,
+    TextMessage,
     VerifierArtifact,
     VerifierCommand,
 )
@@ -118,6 +123,19 @@ def checks(task: TaskSpec, controls: Controls, machines: ShellboxContext | None 
     return {check.check: check.status for check in run_controls(task, controls=controls, machines=machines).checks}
 
 
+def judge_task() -> TaskSpec:
+    package = verifyit_package(JudgeSpec(criteria=("Reply with the word yes.",), rubric=RUBRIC_CHECKLIST))
+    return TaskSpec(
+        id="judge-empty",
+        context=ConversationInput(events=(TextMessage(role="user", content="Say yes."),)),
+        environment_requirements=EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=package.grader,
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+    )
+
+
 def in_process_task(kind: str) -> TaskSpec:
     if kind == "numeric":
         task = numeric_answer_task(ROW, prompt="What is 3 + 4?", answer="7", tolerance_abs=0, tolerance_rel=0)
@@ -170,6 +188,24 @@ def test_golden_fails_when_the_grader_rejects_it():
 def test_task_without_a_golden_is_checked_with_an_empty_submission(controls):
     # A JSON schema grader has no reference instance, so reference_reply also has no golden.
     assert checks(in_process_task("schema"), controls) == {"empty": PASS}
+
+
+UNUSED_JUDGE = JudgeConnection("http://unused.invalid/v1", "secret")
+
+
+def test_zero_reward_judge_control_local_gate_is_accepted_for_a_negative_control():
+    report = run_controls(judge_task(), controls=Controls(), machines=None, judge_connection=UNUSED_JUDGE)
+    assert [(check.check, check.status) for check in report.checks] == [("empty", PASS)]
+
+
+def test_positive_judge_control_local_gate_is_not_a_remote_verdict():
+    def empty(_: TaskSpec) -> Reply:
+        return Reply(TextMessage(role="assistant", content=""))
+
+    report = run_controls(judge_task(), controls=Controls(golden=empty), machines=None, judge_connection=UNUSED_JUDGE)
+    (check,) = report.checks
+    assert check.check == "golden"
+    assert check.status == FAIL
 
 
 def test_graders_without_offline_grading_have_unsupported_controls():
