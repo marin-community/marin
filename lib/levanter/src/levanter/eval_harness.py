@@ -1202,11 +1202,6 @@ class EvalHarnessMainConfig:
     trainer: TrainerConfig = dataclasses.field(default_factory=TrainerConfig)
     model: LmConfig = dataclasses.field(default_factory=Gpt2Config)
 
-    @property
-    def EvalBatch(self):
-        """Get the evaluation batch axis from the trainer configuration."""
-        return self.trainer.EvalBatch
-
     @cached_property
     def the_tokenizer(self):
         """Load and return the tokenizer from the specified path."""
@@ -1217,7 +1212,7 @@ def run_lm_eval_harness(
     config: LmEvalHarnessConfig,
     model,
     tokenizer,
-    EvalBatch: haliax.Axis | int,
+    batch_size: int,
     axis_resources: ResourceMapping,
     mp: jmp.Policy | None,
     profiler_config: ProfilerConfig | None = None,
@@ -1229,7 +1224,7 @@ def run_lm_eval_harness(
         config: Configuration for the evaluation harness
         model: The Levanter model to evaluate
         tokenizer: Tokenizer for the model
-        EvalBatch: Batch axis for evaluation, or an integer batch size.
+        batch_size: Global number of examples per evaluation batch.
         axis_resources: Resource mapping for distributed computation
         mp: Mixed precision policy
         profiler_config: Optional ProfilerConfig for profiling during evaluation
@@ -1243,7 +1238,7 @@ def run_lm_eval_harness(
     tasks_to_run = config.to_task_dict()
 
     outputs = _actually_run_eval_harness(
-        config, model, tasks_to_run, tokenizer, EvalBatch, axis_resources, mp, profiler_config
+        config, model, tasks_to_run, tokenizer, batch_size, axis_resources, mp, profiler_config
     )
 
     return outputs
@@ -1254,7 +1249,7 @@ def _actually_run_eval_harness(
     model: LmHeadModel,
     tasks_to_run: dict,
     tokenizer: MarinTokenizer,
-    EvalBatch: haliax.Axis | int,
+    batch_size: int,
     axis_resources: ResourceMapping,
     mp: jmp.Policy | None,
     profiler_config: ProfilerConfig | None = None,
@@ -1268,8 +1263,6 @@ def _actually_run_eval_harness(
         - "averages": A dictionary with macro and micro averages for all metrics.
 
     """
-    if isinstance(EvalBatch, int):
-        EvalBatch = hax.Axis("batch", EvalBatch)
 
     max_examples = config.max_examples
     max_length = config.max_length
@@ -1279,13 +1272,13 @@ def _actually_run_eval_harness(
     EvalPos = model.Pos if max_length is None else model.Pos.resize(max_length)
     num_parameters = parameter_count(model)
     logger.info(
-        f"Evaluating with max length {EvalPos.size} and batch size {EvalBatch.size}. There are"
+        f"Evaluating with max length {EvalPos.size} and batch size {batch_size}. There are"
         f" {num_parameters} parameters in the model."
     )
     logger.info("Running eval harness...")
 
     worker = _LmEvalHarnessWorker(
-        EvalBatch,
+        hax.Axis("batch", batch_size),
         EvalPos,
         model,
         axis_resources,
@@ -1473,7 +1466,7 @@ def run_eval_harness_main(config: EvalHarnessMainConfig):
             config.eval_harness,
             model,
             tokenizer,
-            config.EvalBatch,
+            config.trainer.eval_batch_size,
             axis_resources=compute_axis_mapping,
             mp=config.trainer.mp,
             profiler_config=profiler_config,
@@ -1538,7 +1531,7 @@ def log_report_to_tracker(prefix: str, report: dict, tracker: Optional[levanter.
 def lm_eval_harness(
     config: LmEvalHarnessConfig,
     tokenizer,
-    EvalBatch: haliax.Axis | int,
+    batch_size: int,
     axis_resources: ResourceMapping,
     mp: jmp.Policy | None,
 ):
@@ -1548,7 +1541,7 @@ def lm_eval_harness(
     Args:
         config: Configuration for the evaluation harness
         tokenizer: Tokenizer for the model
-        EvalBatch: Batch axis for evaluation, or an integer batch size.
+        batch_size: Global number of examples per evaluation batch.
         axis_resources: Resource mapping for distributed computation
         mp: Mixed precision policy
 
@@ -1570,7 +1563,7 @@ def lm_eval_harness(
             model,
             tasks_to_run,
             tokenizer,
-            EvalBatch,
+            batch_size,
             axis_resources,
             mp,
             profiler_config=None,

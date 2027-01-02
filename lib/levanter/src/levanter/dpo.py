@@ -20,7 +20,7 @@ from haliax.partitioning import ResourceMapping, named_jit
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 from levanter.data.dataset import AsyncDataset
-from levanter.data.loader import DataLoader
+from levanter.data.array_loader import ArrayDataLoader
 from levanter.data.text.preference import DpoExample
 from levanter.metrics import Metric, ReductionType
 from levanter.models.lm_model import LmHeadModel
@@ -129,10 +129,8 @@ def dpo_loss_from_logps(
     return loss, metrics
 
 
-def logp_sum(model: LmHeadModel, example, *, batch_axis: str = "batch", key=None) -> jax.Array:
-    nll = model.compute_next_token_loss(
-        example, batch_axis=batch_axis, reduction=hax.sum, reduction_axis="position", key=key
-    )
+def logp_sum(model: LmHeadModel, example, *, key=None) -> jax.Array:
+    nll = model.compute_next_token_loss(example, reduction=hax.sum, reduction_axis="position", key=key)
     return -nll
 
 
@@ -141,7 +139,6 @@ def _reference_logps_for_example(
     *,
     reference_model: LmHeadModel | None,
     logp_shape: tuple[int, ...],
-    batch_axis: str,
     key_chosen=None,
     key_rejected=None,
 ) -> tuple[jax.Array, jax.Array]:
@@ -152,13 +149,9 @@ def _reference_logps_for_example(
         raise ValueError("reference_model is required when reference log-probs are not cached.")
 
     with jax.named_scope("reference_chosen"):
-        logp_ref_chosen = jax.lax.stop_gradient(
-            logp_sum(reference_model, example.chosen, batch_axis=batch_axis, key=key_chosen)
-        )
+        logp_ref_chosen = jax.lax.stop_gradient(logp_sum(reference_model, example.chosen, key=key_chosen))
     with jax.named_scope("reference_rejected"):
-        logp_ref_rejected = jax.lax.stop_gradient(
-            logp_sum(reference_model, example.rejected, batch_axis=batch_axis, key=key_rejected)
-        )
+        logp_ref_rejected = jax.lax.stop_gradient(logp_sum(reference_model, example.rejected, key=key_rejected))
     return logp_ref_chosen, logp_ref_rejected
 
 
@@ -168,20 +161,18 @@ def dpo_loss(
     example: DpoExample | CachedDpoExample,
     *,
     beta: float,
-    batch_axis: str = "batch",
     key_chosen=None,
     key_rejected=None,
 ) -> tuple[jnp.ndarray, dict[str, Metric]]:
     with jax.named_scope("policy_chosen"):
-        logp_pi_chosen = logp_sum(policy_model, example.chosen, batch_axis=batch_axis, key=key_chosen)
+        logp_pi_chosen = logp_sum(policy_model, example.chosen, key=key_chosen)
     with jax.named_scope("policy_rejected"):
-        logp_pi_rejected = logp_sum(policy_model, example.rejected, batch_axis=batch_axis, key=key_rejected)
+        logp_pi_rejected = logp_sum(policy_model, example.rejected, key=key_rejected)
 
     logp_ref_chosen, logp_ref_rejected = _reference_logps_for_example(
         example,
         reference_model=reference_model,
         logp_shape=logp_pi_chosen.shape,
-        batch_axis=batch_axis,
         key_chosen=key_chosen,
         key_rejected=key_rejected,
     )
@@ -269,7 +260,7 @@ def build_reference_eval_cache(
     *,
     reference_model: LmHeadModel,
     dataset: AsyncDataset[DpoExample],
-    eval_loader: DataLoader[DpoExample],
+    eval_loader: ArrayDataLoader[DpoExample],
     compute_axis_mapping: ResourceMapping | None,
     mp: jmp.Policy,
     cache_dir: str,
@@ -282,8 +273,8 @@ def build_reference_eval_cache(
         ref_model = mp.cast_to_compute(ref_model)
         ref_model = inference_mode(ref_model, True)
         return (
-            jax.lax.stop_gradient(logp_sum(ref_model, batch.chosen, batch_axis=eval_loader.batch_axis_name)),
-            jax.lax.stop_gradient(logp_sum(ref_model, batch.rejected, batch_axis=eval_loader.batch_axis_name)),
+            jax.lax.stop_gradient(logp_sum(ref_model, batch.chosen)),
+            jax.lax.stop_gradient(logp_sum(ref_model, batch.rejected)),
         )
 
     expected_len = len(dataset.as_sync_dataset())
@@ -322,7 +313,7 @@ def build_or_load_reference_eval_cache(
     *,
     reference_model: LmHeadModel,
     dataset: AsyncDataset[DpoExample],
-    eval_loader: DataLoader[DpoExample],
+    eval_loader: ArrayDataLoader[DpoExample],
     compute_axis_mapping: ResourceMapping | None,
     mp: jmp.Policy,
     cache_dir: str,
