@@ -868,7 +868,20 @@ class RayPPOTrainer:
         if self._control.should_evaluate and self.eval_dataset is not None:
             if step_wall is not None:
                 step_wall.start("evaluation")
-            await self._evaluate_and_log(state, Timer(EVALUATION_TIMER_KEY, self.all_timings), commit=False)
+            # Release the consumed batch only after any checkpoint snapshot.
+            # Online draft capture must start after the evaluation requests.
+            next_step = None
+            if (
+                self.cfg.trainer.overlap_eval_with_rollouts
+                and self.global_step < self.total_training_steps
+                and not self._control.should_training_stop
+                and self._inference_policy_step == self.policy_version_step
+                and (self.speculative_decoding is None or self.speculative_decoding.training is None)
+            ):
+                next_step = self.global_step + 1
+            await self._evaluate_and_log(
+                state, Timer(EVALUATION_TIMER_KEY, self.all_timings), commit=False, next_step=next_step
+            )
             self._control.should_evaluate = False
 
         if self._control.should_save_hf_model:
@@ -1423,7 +1436,9 @@ class RayPPOTrainer:
                 logger.info("Training stopped early by callback")
                 break
             if self.global_step < self.total_training_steps:
-                await self._publish(self.global_step + 1)
+                self.context.raise_if_failed()
+                if self.context.policy_step != self.global_step + 1:
+                    await self._publish(self.global_step + 1)
         pbar.close()
 
         await self._finalize_training(completed_step=last_completed_step, epoch=self.cfg.trainer.epochs - 1)
@@ -1715,7 +1730,7 @@ class RayPPOTrainer:
                 await asyncio.to_thread(self.update_ref_with_policy)
 
     @asynccontextmanager
-    async def _evaluation_session(self):
+    async def _evaluation_session(self, *, next_step: int | None = None):
         started = time.perf_counter()
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
@@ -1726,8 +1741,16 @@ class RayPPOTrainer:
             async with evaluation_session(self.trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")
+                dispatched = self.context.dispatched_groups
+                if next_step is not None:
+                    await self._publish(next_step)
+                    self.context.resume()
                 yield pool
-            self.context.raise_if_failed()
+            if self.global_step:
+                self.all_metrics["rollout/groups_dispatched_during_eval"] = self.context.dispatched_groups - dispatched
+            # The evaluation can stop training before we need the next batch.
+            if next_step is None:
+                self.context.raise_if_failed()
         finally:
             self.context.resume()
         if self.cfg.trainer.get("dump_grader_report", False):
@@ -1737,9 +1760,9 @@ class RayPPOTrainer:
                 {"evaluation_duration_seconds": time.perf_counter() - started},
             )
 
-    async def _evaluate_and_log(self, state: TrainerState, timer: Timer, *, commit: bool) -> None:
+    async def _evaluate_and_log(self, state: TrainerState, timer: Timer, *, commit: bool, next_step: int | None = None) -> None:
         with timer:
-            async with self._evaluation_session() as pool:
+            async with self._evaluation_session(next_step=next_step) as pool:
                 async with asyncio.TaskGroup() as tasks:
                     native = tasks.create_task(self.eval(evaluation_pool=pool))
                     additional = [
