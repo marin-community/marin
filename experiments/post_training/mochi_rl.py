@@ -671,7 +671,8 @@ _SFT2_R15_RECIPE = replace(
     config=_SFT2_R14_RECIPE.config.merge(
         RecipePatch(
             generator=sections.Generator(
-                trajectory_reward_shaping=sections.TrajectoryRewardShaping(cap_length_stopped_rewards=True)
+                error_handling=sections.ErrorHandling(mask_exceptions=(TRIAL_TIMEOUT_ERROR,), zero_exceptions=()),
+                trajectory_reward_shaping=sections.TrajectoryRewardShaping(cap_length_stopped_rewards=True),
             )
         )
     ),
