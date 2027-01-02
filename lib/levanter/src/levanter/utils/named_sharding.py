@@ -180,5 +180,5 @@ def named_restore_sharding(leaf: hax.NamedArray, mapping, mesh):
 
 
 def named_checkpoint_merge(init_and_merge, mapping, donate_args):
-    """Initialize and combine named parameters under their parameter mapping."""
+    """Compile the checkpoint merge function with the named parameter mapping."""
     return hax.named_jit(init_and_merge, axis_resources=mapping, out_axis_resources=mapping, donate_args=donate_args)

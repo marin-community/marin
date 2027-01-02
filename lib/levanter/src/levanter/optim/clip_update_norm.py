@@ -14,7 +14,7 @@ from levanter.layers.stacked import LayerStack
 
 
 def scan_aware_clip_by_block_rms(threshold: float) -> optax.GradientTransformation:
-    """Clip each parameter independently, including each layer of a scanned stack."""
+    """Clip each parameter update independently, including each layer of a scanned stack."""
 
     def clip_leaf(value):
         if isinstance(value, LayerStack):

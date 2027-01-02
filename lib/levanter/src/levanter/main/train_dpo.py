@@ -798,8 +798,7 @@ def main(config: TrainDpoConfig):
                     checkpoint_path = config.trainer.checkpointer.expanded_path(trainer.run_id)
 
                 def lm_eval_loss(model: DpoModel | LmHeadModel, batch: LmExample) -> levanter.eval.LossFnOutput:
-                    with trainer.layout.compute_context():
-                        return levanter.eval.lm_eval_loss(_policy_model_for_hf_save(model), batch, mp=trainer.mp)
+                    return levanter.eval.lm_eval_loss(_policy_model_for_hf_save(model), batch, mp=trainer.mp)
 
                 lm_eval_callback = levanter.eval.cb_tagged_lm_evaluate(
                     trainer.eval_batch_size,
@@ -843,16 +842,14 @@ def main(config: TrainDpoConfig):
                     wrapped_callback = _periodic_eval_callback(compute_loss)
                 else:
                     wrapped_callback = _scheduled_eval_callback(compute_loss, eval_steps)
-                initial_eval_callbacks.append(wrapped_callback)
-                trainer.add_hook(wrapped_callback, every=hook_every)
+                initial_eval_callbacks.append(trainer.add_eval_callback(wrapped_callback, every=hook_every))
 
             if lm_eval_callback is not None:
                 if eval_steps is None:
                     wrapped_callback = _periodic_eval_callback(lm_eval_callback)
                 else:
                     wrapped_callback = _scheduled_eval_callback(lm_eval_callback, eval_steps)
-                initial_eval_callbacks.append(wrapped_callback)
-                trainer.add_hook(wrapped_callback, every=hook_every)
+                initial_eval_callbacks.append(trainer.add_eval_callback(wrapped_callback, every=hook_every))
         else:
             logger.warning("No validation datasets provided.")
 

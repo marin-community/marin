@@ -27,7 +27,7 @@ from levanter.grug.attention import AttentionMask
 from levanter.data.text.examples import LmExample
 from levanter.data.text.named_examples import is_lm_example, lm_batch_pspecs
 from levanter.schedule import IntSchedule
-from levanter.utils.mesh import local_cpu_mesh
+from levanter.utils.mesh import BATCH_MAPPING_KEY, local_cpu_mesh
 
 Ex = TypeVar("Ex")
 
@@ -59,12 +59,12 @@ class DataLoader(ArrayDataLoader[Ex]):
         super().__init__(
             data,
             batch_size,
-            batch_sharding=hax.partitioning.sharding_for_axis("batch", self.axis_resources, mesh),
+            batch_sharding=hax.partitioning.sharding_for_axis(BATCH_MAPPING_KEY, self.axis_resources, mesh),
             **options,
         )
 
     def _batch_template(self, example: Ex, size: int):
-        batch = hax.Axis("batch", size)
+        batch = hax.Axis(BATCH_MAPPING_KEY, size)
 
         def array_template(array, spec):
             return jax.ShapeDtypeStruct((size, *array.shape), array.dtype, sharding=NamedSharding(self.mesh, spec))

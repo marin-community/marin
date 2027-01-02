@@ -15,6 +15,7 @@ from jax.sharding import AxisType, Mesh
 
 AxisMapping = Mapping[str, str | Sequence[str]]
 
+BATCH_MAPPING_KEY = "batch"
 DEFAULT_DP_AXES = ("replica_dcn", "replica", "data")
 DEFAULT_ICI_AXIS_SPEC = {"data": -1, "replica": 1, "model": 1}
 DEFAULT_DCN_AXIS_SPEC = {"replica_dcn": -1}
@@ -56,7 +57,7 @@ class MeshConfig:
         """
         mapping = self._resolved_shared_axis_mapping()
 
-        mapping.setdefault("batch", DEFAULT_DP_AXES)
+        mapping.setdefault(BATCH_MAPPING_KEY, DEFAULT_DP_AXES)
 
         for logical, physical in self.compute_mapping.items():
             mapping[logical] = _norm(physical)

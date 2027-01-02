@@ -15,6 +15,7 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec
 from levanter.data.loader import DataLoader
 from levanter.named_grad_accum import microbatched
 from levanter.trainer import TrainerConfig
+from levanter.utils.mesh import BATCH_MAPPING_KEY
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,7 @@ class NamedTrainingLayout:
 
     @property
     def batch_sharding(self) -> NamedSharding:
-        return NamedSharding(self.mesh, PartitionSpec(self.compute_mapping["batch"]))
+        return NamedSharding(self.mesh, PartitionSpec(self.compute_mapping[BATCH_MAPPING_KEY]))
 
     def reduce_loss(self, loss):
         return loss.mean().scalar() if isinstance(loss, hax.NamedArray) else jnp.mean(loss)
@@ -72,7 +73,7 @@ class NamedTrainingLayout:
     def accumulate(self, grad_fn, size, batch, batch_kwargs):
         if size is None:
             return grad_fn
-        axis = _resolve_batch_axis(batch, batch_kwargs, "batch")
+        axis = _resolve_batch_axis(batch, batch_kwargs, BATCH_MAPPING_KEY)
         return microbatched(grad_fn, axis, size, self.parameter_mapping, self.compute_mapping)
 
 

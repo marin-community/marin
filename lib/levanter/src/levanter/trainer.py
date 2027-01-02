@@ -88,7 +88,7 @@ from levanter.tracker.wandb import WandbConfig
 from levanter.trainer_state import InsideJitInfo, TrainerState, saveable_training_mask
 from levanter.utils import cloud_utils
 from levanter.utils.hardware_topology import hardware_topology_summary
-from levanter.utils.mesh import AxisMapping, MeshConfig, create_mesh_from_axis_specs
+from levanter.utils.mesh import BATCH_MAPPING_KEY, AxisMapping, MeshConfig, create_mesh_from_axis_specs
 from levanter.utils.tree_utils import inference_mode
 from levanter.utils.types import FilterSpec, LossAux, LossMetrics, Scalar, loss_aux
 
@@ -142,7 +142,7 @@ class TrainingLayout(Protocol):
     def data_loader(
         self, dataset: AsyncDataset[X], batch_size, allow_nondivisible, *, max_buffered_batches
     ) -> ArrayDataLoader[X]: ...
-    def accumulate(self, grad_fn, size, batch, batch_kwargs) -> Callable: ...
+    def accumulate(self, grad_fn, size, batch, batch_kwargs, /) -> Callable: ...
 
 
 @dataclass(frozen=True)
@@ -214,7 +214,7 @@ class ExplicitTrainingLayout:
         axes = () if entry is None else (entry,) if isinstance(entry, str) else entry
         return math.prod(self.mesh.shape[axis] for axis in axes)
 
-    def accumulate(self, grad_fn, size, batch, batch_kwargs):
+    def accumulate(self, grad_fn, size, batch, _batch_kwargs):
         if len(batch) != 1:
             raise ValueError("Explicit training accepts one positional batch pytree")
         return grad_fn if size is None else microbatched_arrays(grad_fn, size)
@@ -786,7 +786,7 @@ class Trainer:
 
         self._xla_dump_upload = self.config.xla_dump_upload.build(self.run_id)
 
-    def add_eval_callback(self, callback: Callable[[StepInfo], None], *, every: int):
+    def add_eval_callback(self, callback: Callable[[StepInfo], None], *, every: int) -> Callable[..., None]:
         """Run model evaluation with the same compute placement as the training loss."""
 
         @functools.wraps(callback)
@@ -795,6 +795,7 @@ class Trainer:
                 return callback(*args, **kwargs)
 
         self.add_hook(evaluate, every=every)
+        return evaluate
 
     def add_eval_hook(self, eval_dataset, name: Optional[str] = None):
         eval_loader = self.data_loader(eval_dataset, self.eval_batch_size)
@@ -1138,7 +1139,7 @@ class TrainerConfig:
     @property
     def batch_axes(self):
         """Physical mesh axes mapped to the leading batch dimension."""
-        return self.compute_axis_mapping["batch"]
+        return self.compute_axis_mapping[BATCH_MAPPING_KEY]
 
     @property
     def data_axis_size(self):
