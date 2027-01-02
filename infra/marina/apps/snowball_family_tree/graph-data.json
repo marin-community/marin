@@ -4730,7 +4730,7 @@
         "√32 special-token rows",
         "frozen router bias"
       ],
-      "summary": "This full A/B mixture run scheduled 4,750 updates over 216 packed SFT sources plus long-context pretraining replay: 79.65% SFT (Nemotron SFTv3 dominant, then SWE traces, AgentTrove and GLM-5.2 distillations) and 20.35% replay, resuming from the unpublished base-157000 checkpoint with optimizer state and no warmup. Seven special-token rows in both embeddings and the LM head trained at √32-scaled learning rate while router biases stayed frozen; the exported checkpoint is step 161,750. No serving runtime or benchmark result has been validated for this export.",
+      "summary": "This full A/B mixture run scheduled 4,750 updates over 216 packed SFT sources plus long-context pretraining replay: 79.65% SFT (Nemotron SFTv3 dominant, then SWE traces, AgentTrove and GLM-5.2 distillations) and 20.35% replay, resuming from the unpublished base-157000 checkpoint with optimizer state and no warmup. Seven special-token rows in both embeddings and the LM head trained at √32-scaled learning rate while router biases stayed frozen; the exported checkpoint is step 161,750. On the 23-benchmark December policy this 10-05 SFT base scored 29.56% mean (chat 34.82%, agent 14.65%), the comparison base for v0.2 and v0.25. The card notes 8 judged cells used the OpenRouter DeepSeek-V4.1-Flash-1017 endpoint rather than the Together endpoint.",
       "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05/blob/main/README.md",
       "flops": "≈3.83×10²¹ FLOPs · parameter proxy",
       "notes": "6 × 2B active parameters × scheduled token positions; excludes attention and inherited pretraining. Recorded configuration: updates: 4750; batch: 256; sequence length: 262144; checkpoint step: 161750; base step: 157000; scheduled positions: 318767104000; sft share: 79.65%; replay share: 20.35%; special-token row lr scale: √32; approx active parameter flops: 3825205248000000000000; parent identity: base step 157000 documented on the card, skew8 branch inferred from the sibling September 20/21 runs' recorded configuration. canonical scope: experiment.",
@@ -4746,6 +4746,10 @@
         {
           "url": "https://github.com/marin-community/marin/commit/ce7c77abcb0ada792cd6d76ba3d80db74c33a859",
           "text": "Training source commit"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2",
+          "text": "December-policy 23-benchmark table including the 10-05 SFT comparison column (29.56% mean)"
         }
       ],
       "retained": [],
@@ -5020,7 +5024,7 @@
         "DARE-linear",
         "specialist delta merge"
       ],
-      "summary": "Campaign 3 merged the allkimi relay SWE/Terminal specialist into the campaign-2 DARE-TIES-02 base under a bit-for-bit budget: DARE-linear with keep 0.20 and scale 0.25 changed 1,581,121,835 of 67,078,882,816 scalars (2.36%) while every non-weight file stayed byte-identical. The tracker records SWE-Bench-100 33.00% + TB2.1 13.36% (sum 46.36) against Base 37.20 and Specialist 24.36; serial-01 reached 48.17 but dare-linear-02 is the published candidate. The original publication inherited the campaign-2 root card and provenance byte-for-byte from Base; both were corrected on October 12, 2026, with the measured construction record preserved under provenance/campaign3/.",
+      "summary": "Campaign 3 merged the allkimi relay SWE/Terminal specialist into the campaign-2 DARE-TIES-02 base under a bit-for-bit budget: DARE-linear with keep 0.20 and scale 0.25 changed 1,581,121,835 of 67,078,882,816 scalars (2.36%) while every non-weight file stayed byte-identical. The tracker records SWE-Bench-100 33.00% + TB2.1 13.36% (sum 46.36) against Base 37.20 and Specialist 24.36; serial-01 reached 48.17 but dare-linear-02 is the published candidate. The original publication inherited the campaign-2 root card and provenance byte-for-byte from Base; both were corrected on October 12, 2026, with the measured construction record preserved under provenance/campaign3/. The same weights were released publicly as Marin Snowball 67B-A2B v0.",
       "source": "https://github.com/marin-community/marin/issues/9975",
       "flops": "FLOPs unknown · no training compute (weight construction)",
       "notes": "Static merge; no training compute. Recorded construction: method: dare-linear; keep: 0.20; scale: 0.25; support: 12.486% of Base scalars (8,375,500,800 elements); changed: 1,581,121,835 of 67,078,882,816 scalars (2.3571081816%); base: campaign-2 DARE-TIES-02 @153f5369; specialist: laion allkimi relay @ff664b48; swe-bench-100: 33.00 (100/100); tb2.1: 13.36 (262/267); construction audit: passed; publication correction: the original root README.md and merge-provenance.json inherited campaign-2 dare-ties-02 metadata byte-for-byte and were corrected on 2026-10-12, weights unchanged at revision 271c4b3c. canonical scope: model-merging campaign.",
@@ -5036,9 +5040,20 @@
         {
           "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign3-DARE-Linear-02-2026.10.12/blob/main/provenance/campaign3/audit.json",
           "text": "Measured construction audit: element counts, support, file hashes, passed=true"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0",
+          "text": "Public v0 model card retaining campaign-3 dare-linear-02 provenance under the Snowball release name"
         }
       ],
-      "retained": [],
+      "retained": [
+        {
+          "label": "Marin-Snowball-67B-A2B-v0 (public release alias)",
+          "model": "open-athena/Marin-Snowball-67B-A2B-v0",
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0",
+          "note": "Identical 39 weight shard hashes; public release name for the campaign-3 dare-linear-02 weights."
+        }
+      ],
       "confidence": "documented",
       "status": "public checkpoint",
       "stage": "Merge",
@@ -5052,46 +5067,88 @@
     },
     {
       "id": "open-athena/Snowball-Smartie-RL-2026.10.15.32-step14",
-      "title": "Smartie .32 · mixed-task RLOO-N · step 14",
-      "short": "Smartie .32 · step 14",
+      "title": "Snowball v0.1 · Smartie .32 · step 14",
+      "short": "v0.1 · Smartie step 14",
       "model": "open-athena/Snowball-Smartie-RL-2026.10.15.32-step14",
       "parents": [
         "open-athena/Grug-67B-A2B-Merge-Campaign2-DARE-TIES-02-2026.10.10"
       ],
       "org": "open-athena",
-      "algorithms": ["async RLOO-N", "truncated importance sampling"],
-      "summary": "Fourteen optimizer updates from campaign-2 DARE-TIES-02, with fresh optimizer state, LR 4e-6 and 512 prompt groups × 16 responses per update on 112 H100s (64 policy, 48 inference). The task file combines 12,123 NVIDIA tasks and 57,364 structural closure tasks, but shuffle=false and ordered rows prevent interpreting file proportions as a balanced training mix. On the same fixed native development panel, step 0 to step 14 pass@1 rose from 41.21% to 50.22%; NVIDIA mean reward rose from 40.59% to 55.50%, while structural mean reward fell from 39.09% to 32.92%. This is the best surviving checkpoint by native-development pass@1; the historical best step 12 scored 50.33% but its weights were not recoverable. Inline BFCL/SWE/OT failures do not establish benchmark performance.",
+      "algorithms": [
+        "async RLOO-N",
+        "truncated importance sampling"
+      ],
+      "summary": "Fourteen optimizer updates from campaign-2 DARE-TIES-02, with fresh optimizer state, LR 4e-6 and 512 prompt groups × 16 responses per update on 112 H100s (64 policy, 48 inference). The task file combines 12,123 NVIDIA tasks and 57,364 structural closure tasks, but shuffle=false and ordered rows prevent interpreting file proportions as a balanced training mix. On the same fixed native development panel, step 0 to step 14 pass@1 rose from 41.21% to 50.22%; NVIDIA mean reward rose from 40.59% to 55.50%, while structural mean reward fell from 39.09% to 32.92%. This is the best surviving checkpoint by native-development pass@1; the historical best step 12 scored 50.33% but its weights were not recoverable. Inline BFCL/SWE/OT failures do not establish benchmark performance. The same weights were released publicly as Marin Snowball 67B-A2B v0.1. On the 23-benchmark December policy it scored 30.53% mean (chat 35.12%, agent 17.54%), the baseline for the v0.2 and v0.25 comparisons.",
       "source": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.15.32-step14/blob/75360ecbf7d217ae13643b48e11f4c935f90b7d5/README.md",
       "flops": "FLOPs unknown · policy and rollout totals not audited",
       "notes": "Initializer revision 153f5369f69a0c0a7203779099ec94e98c66748f; original weight export revision 6783e9743478bd25a9ce03ab3460e84d6a9814b0. Native validation is a repeatedly inspected 910-task development panel; pass@1 can accept partial-credit outcomes. Training inputs and raw traces remain private. The public W&B archive contains all 22 recorded metric rows, steps 0–21, and native evaluation through step 20. Checkpoint step 14 excludes subsequent updates in the same run. No serving-equivalence claim.",
       "evidence": [
-        {"url": "https://wandb.ai/dogml/snowball-smartie-rl/runs/kg34pgjg", "text": "Training run and native validation history"},
-        {"url": "https://gist.github.com/penfever/40f0f81dd4fba022697e4fa5aeabb91d/b79646603c23bd466969ff498661a0e313b1024a", "text": "Exact launch and resolved configurations plus submitted Marin patch"},
-        {"url": "https://huggingface.co/datasets/open-athena/Snowball-Smartie-RL-2026.10.15.32-Artifacts/tree/20a22f8a7bdcbca7edf38279b7c24d22826693a3/wandb-full-20261019", "text": "Public unsampled W&B metrics, configuration, summary and hash manifest"}
+        {
+          "url": "https://wandb.ai/dogml/snowball-smartie-rl/runs/kg34pgjg",
+          "text": "Training run and native validation history"
+        },
+        {
+          "url": "https://gist.github.com/penfever/40f0f81dd4fba022697e4fa5aeabb91d/b79646603c23bd466969ff498661a0e313b1024a",
+          "text": "Exact launch and resolved configurations plus submitted Marin patch"
+        },
+        {
+          "url": "https://huggingface.co/datasets/open-athena/Snowball-Smartie-RL-2026.10.15.32-Artifacts/tree/20a22f8a7bdcbca7edf38279b7c24d22826693a3/wandb-full-20261019",
+          "text": "Public unsampled W&B metrics, configuration, summary and hash manifest"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1",
+          "text": "Public v0.1 model card and provenance report; v0.1 release of Smartie .32 step 14"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/222#issuecomment-8213830868",
+          "text": "December-policy 23-benchmark scores for v0.1, v0.2 and v0.25"
+        }
       ],
-      "retained": [],
+      "retained": [
+        {
+          "label": "Marin-Snowball-67B-A2B-v0.1 (public release alias)",
+          "model": "open-athena/Marin-Snowball-67B-A2B-v0.1",
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1",
+          "note": "Identical 39 weight shard hashes; public v0.1 release name of this checkpoint."
+        }
+      ],
       "confidence": "documented",
-      "status": "public checkpoint; best surviving native-validation checkpoint",
+      "status": "public checkpoint; released as Snowball v0.1; best surviving native-validation checkpoint",
       "stage": "RL",
       "lane": "10T",
       "edge_kind": "initialization",
-      "timeline": {"date": "2026-10-15", "basis": "Run identity date; intermediate checkpoint exported later", "source": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.15.32-step14/blob/75360ecbf7d217ae13643b48e11f4c935f90b7d5/README.md"}
+      "timeline": {
+        "date": "2026-10-15",
+        "basis": "Run identity date; intermediate checkpoint exported later",
+        "source": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.15.32-step14/blob/75360ecbf7d217ae13643b48e11f4c935f90b7d5/README.md"
+      }
     },
     {
       "id": "smartie-2026.10.17.45-step2",
       "title": "Smartie .45 · six-source continuation · step 2",
       "short": "Smartie .45 · step 2",
       "model": null,
-      "parents": ["open-athena/Snowball-Smartie-RL-2026.10.15.32-step14"],
+      "parents": [
+        "open-athena/Snowball-Smartie-RL-2026.10.15.32-step14"
+      ],
       "org": "open-athena",
-      "algorithms": ["async RLOO-N", "truncated importance sampling"],
+      "algorithms": [
+        "async RLOO-N",
+        "truncated importance sampling"
+      ],
       "summary": "The continuation campaign starts fresh from the public .32 step-14 weights, with a new optimizer and a reset step counter. Its 73,934-row mixture combines structural closure, competitive coding, SWE-Smith, CalibForge, TaskForge and Task-Trove sources. This internal checkpoint records the first two continuation updates and supplies .47's resume state. Run .45 stopped at an unbounded evaluation drain; this node does not represent another public model release.",
       "source": "https://wandb.ai/dogml/snowball-smartie-rl/runs/dt45j7a9",
       "flops": "FLOPs unknown · continuation token accounting incomplete",
       "notes": "The two-update counter excludes the initializer's 14 updates. shuffle=true; last-10 checkpoint retention. The exact source configuration records resume_mode=none and the .32 step-14 initializer. Later runs resume this checkpoint with optimizer and step state.",
       "evidence": [
-        {"url": "https://github.com/marin-community/marin/blob/2aa96b638e880f72b0f2a9c4f5bb4ce94bd60dcd/experiments/post_training/smartie/configs/2026.10.17.45.yaml", "text": "Pinned configuration: .32 initializer and fresh optimizer"},
-        {"url": "https://github.com/marin-community/marin/blob/2aa96b638e880f72b0f2a9c4f5bb4ce94bd60dcd/experiments/post_training/smartie/configs/2026.10.17.47.yaml", "text": "Successor configuration explicitly resumes .45 global_step_2"}
+        {
+          "url": "https://github.com/marin-community/marin/blob/2aa96b638e880f72b0f2a9c4f5bb4ce94bd60dcd/experiments/post_training/smartie/configs/2026.10.17.45.yaml",
+          "text": "Pinned configuration: .32 initializer and fresh optimizer"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/blob/2aa96b638e880f72b0f2a9c4f5bb4ce94bd60dcd/experiments/post_training/smartie/configs/2026.10.17.47.yaml",
+          "text": "Successor configuration explicitly resumes .45 global_step_2"
+        }
       ],
       "retained": [],
       "confidence": "documented",
@@ -5099,23 +5156,38 @@
       "stage": "RL",
       "lane": "10T",
       "edge_kind": "initialization",
-      "timeline": {"date": "2026-10-17", "basis": "Run identity date; internal checkpoint, no public weight export", "source": "https://wandb.ai/dogml/snowball-smartie-rl/runs/dt45j7a9"}
+      "timeline": {
+        "date": "2026-10-17",
+        "basis": "Run identity date; internal checkpoint, no public weight export",
+        "source": "https://wandb.ai/dogml/snowball-smartie-rl/runs/dt45j7a9"
+      }
     },
     {
       "id": "smartie-2026.10.17.47-step8",
       "title": "Smartie .47 · overlapping-eval continuation · step 8",
       "short": "Smartie .47 · step 8",
       "model": null,
-      "parents": ["smartie-2026.10.17.45-step2"],
+      "parents": [
+        "smartie-2026.10.17.45-step2"
+      ],
       "org": "open-athena",
-      "algorithms": ["async RLOO-N", "truncated importance sampling"],
+      "algorithms": [
+        "async RLOO-N",
+        "truncated importance sampling"
+      ],
       "summary": "Run .47 resumes .45 global_step_2 with optimizer and step state intact and adds six updates to reach continuation step 8. Evaluation starts while unfinished training requests drain, with a deadline to discard unfinished groups. This internal checkpoint later supplies .49's resume state. Run .47 stopped on cancellation cleanup during its step-8 evaluation boundary; that infrastructure failure does not establish model collapse.",
       "source": "https://wandb.ai/dogml/snowball-smartie-rl/runs/ai7xab9a",
       "flops": "FLOPs unknown · six additional continuation updates",
       "notes": "Step 8 is cumulative within the continuation chain and excludes .32's 14 updates. No public weight export is linked for this intermediate checkpoint. .49 resumes .47 step 8 directly; the unsuccessful .48 retry does not supply additional updates to this lineage.",
       "evidence": [
-        {"url": "https://github.com/marin-community/marin/blob/2aa96b638e880f72b0f2a9c4f5bb4ce94bd60dcd/experiments/post_training/smartie/configs/2026.10.17.47.yaml", "text": "Pinned resume path: .45 global_step_2"},
-        {"url": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.17.49-step12/blob/b159204442ef156bd06303afcc8b7e07385a8216/README.md", "text": "Published descendant identifies .47 global_step_8 as its direct resume checkpoint"}
+        {
+          "url": "https://github.com/marin-community/marin/blob/2aa96b638e880f72b0f2a9c4f5bb4ce94bd60dcd/experiments/post_training/smartie/configs/2026.10.17.47.yaml",
+          "text": "Pinned resume path: .45 global_step_2"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.17.49-step12/blob/b159204442ef156bd06303afcc8b7e07385a8216/README.md",
+          "text": "Published descendant identifies .47 global_step_8 as its direct resume checkpoint"
+        }
       ],
       "retained": [],
       "confidence": "documented",
@@ -5123,24 +5195,42 @@
       "stage": "RL",
       "lane": "10T",
       "edge_kind": "retained checkpoint",
-      "timeline": {"date": "2026-10-17", "basis": "Run identity date; internal checkpoint, no public weight export", "source": "https://wandb.ai/dogml/snowball-smartie-rl/runs/ai7xab9a"}
+      "timeline": {
+        "date": "2026-10-17",
+        "basis": "Run identity date; internal checkpoint, no public weight export",
+        "source": "https://wandb.ai/dogml/snowball-smartie-rl/runs/ai7xab9a"
+      }
     },
     {
       "id": "open-athena/Snowball-Smartie-RL-2026.10.17.49-step12",
       "title": "Smartie .49 · six-source continuation · step 12",
       "short": "Smartie .49 · step 12",
       "model": "open-athena/Snowball-Smartie-RL-2026.10.17.49-step12",
-      "parents": ["smartie-2026.10.17.47-step8"],
+      "parents": [
+        "smartie-2026.10.17.47-step8"
+      ],
       "org": "open-athena",
-      "algorithms": ["async RLOO-N", "truncated importance sampling"],
+      "algorithms": [
+        "async RLOO-N",
+        "truncated importance sampling"
+      ],
       "summary": "This public export is the user-selected step-12 checkpoint of the six-source continuation chain. Run .49 resumes .47 step 8 with optimizer state intact and adds four updates before this checkpoint; the 12-update counter includes .45/.47 and excludes the 14 updates that produced .32's initializer. At step 12 all 204 Task-Trove validation attempts failed in preparation without verifier grades. Their zeros are infrastructure failures, so this export is not claimed as the best checkpoint under complete evaluation. The run was subsequently stopped for agent-dependency and task-preparation repairs.",
       "source": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.17.49-step12/blob/b159204442ef156bd06303afcc8b7e07385a8216/README.md",
       "flops": "FLOPs unknown · four additional updates after .47 step 8",
       "notes": "HF weight revision b159204442ef156bd06303afcc8b7e07385a8216. Runtime/converter 89d62d34f69f8764b82c6edf8ba7067a058da130. Conversion used 64 H100s and performed no training updates; it is not an inference hardware requirement. Private training data and incomplete benchmark coverage limit reproduction and comparison. No post-export inference-equivalence test is claimed.",
       "evidence": [
-        {"url": "https://wandb.ai/dogml/snowball-smartie-rl/runs/vhcm56j0", "text": "Training run and recorded validation metrics"},
-        {"url": "https://github.com/marin-community/marin/blob/2aa96b638e880f72b0f2a9c4f5bb4ce94bd60dcd/experiments/post_training/smartie/configs/2026.10.17.49.yaml", "text": "Pinned configuration explicitly resumes .47 global_step_8"},
-        {"url": "https://github.com/marin-community/marin/pull/10190", "text": "Campaign implementation and source configurations"}
+        {
+          "url": "https://wandb.ai/dogml/snowball-smartie-rl/runs/vhcm56j0",
+          "text": "Training run and recorded validation metrics"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/blob/2aa96b638e880f72b0f2a9c4f5bb4ce94bd60dcd/experiments/post_training/smartie/configs/2026.10.17.49.yaml",
+          "text": "Pinned configuration explicitly resumes .47 global_step_8"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/pull/10190",
+          "text": "Campaign implementation and source configurations"
+        }
       ],
       "retained": [],
       "confidence": "documented",
@@ -5148,7 +5238,11 @@
       "stage": "RL",
       "lane": "10T",
       "edge_kind": "retained checkpoint",
-      "timeline": {"date": "2026-10-17", "basis": "Run identity date; intermediate checkpoint exported later", "source": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.17.49-step12/blob/b159204442ef156bd06303afcc8b7e07385a8216/README.md"}
+      "timeline": {
+        "date": "2026-10-17",
+        "basis": "Run identity date; intermediate checkpoint exported later",
+        "source": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.17.49-step12/blob/b159204442ef156bd06303afcc8b7e07385a8216/README.md"
+      }
     },
     {
       "id": "open-athena/Snowball-67B-A2B-CruxEval-Expert-E-Step272",
@@ -5775,9 +5869,2541 @@
         }
       ],
       "stage": "Merge"
+    },
+    {
+      "id": "open-athena/Marin-Snowball-67B-A2B-v0.1-MLX-4bit",
+      "title": "v0.1 MLX 4-bit (mixed 4/8-bit)",
+      "model": "open-athena/Marin-Snowball-67B-A2B-v0.1-MLX-4bit",
+      "parents": [
+        "open-athena/Snowball-Smartie-RL-2026.10.15.32-step14"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "MLX",
+        "4-bit quantization",
+        "mixed 4/8-bit",
+        "Apple Silicon"
+      ],
+      "summary": "MLX build of Marin Snowball v0.1 for Apple Silicon: routed experts are 4-bit and the other quantizable linear weights are 8-bit (group size 64), averaging 4.6 bits per weight (36 GB). The build replaced a uniform 4-bit version that failed parity on chat and tool prompts; this mixed build passed the short-case and long-prompt parity gates against bf16 vLLM. Its bundled evaluation subsets gave GSM8K 0.948, MATH500 0.96 and IFBench 0.34; the weights are identical to the v0.1 release (Smartie .32 step 14).",
+      "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1-MLX-4bit",
+      "flops": "FLOPs unknown · inference conversion (no training)",
+      "notes": "Requires mlx-lm 0.32.2 with --trust-remote-code; grug_moe_mlx.py implements the GrugMoE forward pass and thinking markers. Architecture file SHA-256 e94ba39e72a1b33f4a19f9efb0f5f67ae223205ba0ea427be13cd76e31197df5. Source revision e4aa78c7c9729dea7238c2e7d1ac7fa57492e0a6.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1-MLX-4bit",
+          "text": "MLX build card, parity tables and serving instructions"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1",
+          "text": "Source BF16 checkpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; inference build",
+      "stage": "MLX 4-bit",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-20",
+        "basis": "Date of the rebuilt mixed 4/8-bit build stated on the card",
+        "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1-MLX-4bit"
+      }
+    },
+    {
+      "id": "open-athena/Marin-Snowball-67B-A2B-v0.1.1",
+      "title": "Identity SFT V13 · step 50",
+      "model": "open-athena/Marin-Snowball-67B-A2B-v0.1.1",
+      "parents": [
+        "open-athena/Snowball-Smartie-RL-2026.10.15.32-step14"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "identity data",
+        "low-LR identity SFT"
+      ],
+      "summary": "Public identity-fix SFT release built directly from Marin Snowball v0.1 (Smartie .32 step 14): 50 updates at learning rate 1e-6 with packed chat examples, gradient clipping 0.5 and weight decay 0.01. The 60-question identity development panel rose from 7/60 to 45/60 and targeted SWE tasks scored 41/42, but MATH500 fell 461/500→449/500 and GSM8K 1224/1319→1038/1319; the card states it is not a regression-free replacement for v0.1. The body's direct initializer supersedes the inherited base_model metadata copied from the v0.1 card.",
+      "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1.1",
+      "flops": "FLOPs unknown · SFT token count not stated",
+      "notes": "Step 50 selected by inline validation loss. Direct initializer v0.1 revision adc0078a19a4383bc998fcdb43867b3360baf5f3; FP32 weights exported. Later Daytona rerun scored 41/42 on the targeted SWE panel and 3/6 harness identity cases; requires the GrugMoeForCausalLM architecture and supplied tokenizer.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1.1",
+          "text": "Identity-fix card, v0.1 comparison table, recipe and provenance files"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1",
+          "text": "Parent v0.1 weights at revision adc0078a"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; not a regression-free replacement",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-22",
+        "basis": "Hub repository creation",
+        "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1.1"
+      },
+      "short": "v0.1.1 identity SFT"
+    },
+    {
+      "id": "open-athena/Marin-Snowball-67B-A2B-v0.1.1-MLX-4bit",
+      "title": "v0.1.1 MLX 4-bit (mixed 4/8-bit)",
+      "model": "open-athena/Marin-Snowball-67B-A2B-v0.1.1-MLX-4bit",
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.1.1"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "MLX",
+        "4-bit quantization",
+        "mixed 4/8-bit",
+        "Apple Silicon"
+      ],
+      "summary": "MLX mixed-precision build of Snowball v0.1.1 for Apple Silicon: routed experts are 4-bit, other quantizable linear layers 8-bit, with group size 64 and gated norms/attention gate unquantized (36 GB). Source FP32 weights were cast to bfloat16 before quantization; parity passed both short-case and long-prompt (≥2,048 positions) gates against bf16 vLLM. No benchmark was run on this MLX build; it requires mlx-lm 0.32.2 with --trust-remote-code.",
+      "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1.1-MLX-4bit",
+      "flops": "FLOPs unknown · inference conversion (no training)",
+      "notes": "Source revision 59852d6f07261722bbec1edb6ab148317156b58e. Build SHA-256 2aa571c2cdeda536ebbf13d4e0e3dc948901a93ced013244d90752adb7166012; reference SHA-256 7d61e4b739b2aa5ba4816e6079b8c853597bc0090397460082d3641fa5513ea0.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1.1-MLX-4bit",
+          "text": "MLX build card, parity table and serving check"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1.1",
+          "text": "Source BF16 checkpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; inference build",
+      "stage": "MLX 4-bit",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-22",
+        "basis": "Hub repository creation",
+        "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.1.1-MLX-4bit"
+      }
+    },
+    {
+      "id": "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT",
+      "title": "Packed Snowball Arm A SFT start · step 654",
+      "model": "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "packed 262K",
+        "replay swap",
+        "Common Pile books"
+      ],
+      "summary": "Final SFT checkpoint (step-654, 655 updates) of Packed Snowball Arm A (packed-longctx-swap-262k-16node/2026.12.19.1), the 262K-context SFT starting point for Snowball v0.2. The 16-node 128-H100 run replaced noisy web replay with decontaminated Common Pile pre-1929 US Books and Library of Congress whole books (12.17B clean tokens; 2.23B realized replay positions), starting from the 10-05 SFT. On the 23-benchmark December policy it scored 26.84% mean (chat 28.57%, agent 21.93%), 8.04 pp below v0.2.",
+      "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2-SFT",
+      "flops": "FLOPs unknown · SFT token positions not fully totaled",
+      "notes": "Downstream v0.2 applies Dr. Doom FTPO and 50-step multi-domain RLVR on top of this checkpoint. SFT W&B run packed-longctx-swap-262k-16node-2026.12.19.1-50aec3b7f0ee; source 10-05 SFT pinned at ac60d9401820.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2-SFT",
+          "text": "Packed Arm A SFT card: step-654 export, replay swap and downstream v0.2 link"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134",
+          "text": "Within-recipe agentic SFT data scaling campaign record"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2",
+          "text": "December-policy 23-benchmark table with the Arm A SFT-start column (26.84% mean)"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; SFT start of the v0.2 path",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-19",
+        "basis": "Run identity date packed-longctx-swap-262k-16node/2026.12.19.1",
+        "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      },
+      "short": "v0.2-SFT · Arm A 654"
+    },
+    {
+      "id": "doom-ftpo-arm-a-math-step15",
+      "title": "Dr. Doom FTPO Arm A · Stage 1 math 16K · step 15",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "online FTPO",
+        "math-only 16K",
+        "frozen-reference MSE"
+      ],
+      "summary": "Stage 1 (doom-math-16k) of the Dr. Doom online FTPO campaign applied to Packed Snowball Arm A: 15 updates at 16K and LR 1e-6 reduced exact math16k tail loops from 20.12% to 3.91% while pass@1 rose from 40.23% to 45.90%. Global step 15 was selected by lowest tail-loop rate and highest pass@1 and initializes Stage 2.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/134#issuecomment-7954367295",
+      "flops": "FLOPs unknown · rollout and policy totals not audited",
+      "notes": "Online FTPO follow-up to marin#9691; 40-H100 EP=16 layout, no skipped optimizer steps. Selected Stage 1 weights are an unpublished S3 HF export; Stage 2's selected step-15 is the released research checkpoint.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134#issuecomment-7954367295",
+          "text": "Stage 1 math16k loop/accuracy tables, selection and launch provenance"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/9691",
+          "text": "Dr. Doom FTPO campaign issue"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "selected Stage 1 research checkpoint; weights not separately published",
+      "stage": "FTPO",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-22",
+        "basis": "Logbook #134 Stage 1 completion comment",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/134#issuecomment-7954367295"
+      },
+      "short": "Doom Arm A · math s15"
+    },
+    {
+      "id": "doom-ftpo-arm-a-mixed-step15",
+      "title": "Dr. Doom FTPO Arm A · Stage 2 mixed 16K · step 15",
+      "model": null,
+      "parents": [
+        "doom-ftpo-arm-a-math-step15"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "online FTPO",
+        "five-domain mixed 16K",
+        "frozen-reference MSE"
+      ],
+      "summary": "Selected Dr. Doom Stage 2 checkpoint (doom-mixed-16k, global step 15) from the Arm A FTPO campaign in logbook #134. Stage 2 trained 15 updates at 16K and LR 1e-6 across math/science/instruction/reasoning/coding; the saved HF export scored exact tail_loop 0.59% on math16k (3/512, -97.1% vs Arm A baseline) with pass@1 50.59%, and 5.73% on panel32k (22/384). Logbook #134 selected Stage 2 step 15 for Step 5 RLVR after Stage 3 showed a 32K plateau; it is the direct initializer of Snowball v0.2 RLVR step 40.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/134#issuecomment-7963868933",
+      "flops": "FLOPs unknown · rollout and policy totals not audited",
+      "notes": "Stage 2 trained 15 updates @16K with BatchMix 20:16:12:10:6 across math/science/instruction/reasoning/coding, AdamW lr 1e-6, EP=16/PP=2/TP=1/CP=1 on 40 H100 GPUs. Stage 3 (doom-long-32k, 4 updates) continued from this export but plateaued and was not selected.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134#issuecomment-7959283239",
+          "text": "Stage 2 completion, loop/accuracy tables and next-stage launch"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134#issuecomment-7963868933",
+          "text": "Stage 3 plateau and final selection of Stage 2 step 15 for RLVR"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134#issuecomment-7954367295",
+          "text": "Stage 1 completion and Stage 2 initializer"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "selected Dr. Doom research checkpoint",
+      "stage": "FTPO",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-22",
+        "basis": "Logbook #134 Stage 2 completion and selection comment",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/134#issuecomment-7963868933"
+      },
+      "short": "Doom Arm A · mixed s15"
+    },
+    {
+      "id": "open-athena/Marin-Snowball-67B-A2B-v0.2",
+      "title": "Marin Snowball 67B-A2B v0.2",
+      "model": "open-athena/Marin-Snowball-67B-A2B-v0.2",
+      "parents": [
+        "doom-ftpo-arm-a-mixed-step15"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "RLVR",
+        "50-step multi-domain RLVR",
+        "structure-closure sidecar"
+      ],
+      "summary": "Public release of selected global step 40 from the 50-step multi-domain RLVR run (rlvr-long) on Packed Snowball Arm A after Dr. Doom FTPO Stage 2 step 15. On the 23-benchmark December policy it scored 34.88% mean (chat 39.08%, agent 22.98%), +4.35 pp over v0.1 and +8.04 pp over the Arm A SFT start, with a 6/6 agent-benchmark sweep over v0.1. In-run selection maximized the cumulative 12-task eval score; step 40 scored 7.9655 (eval/all 0.780).",
+      "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2",
+      "flops": "FLOPs unknown · 50-step RLVR rollout and policy totals not audited",
+      "notes": "The public repo's 39 weight shards are byte-identical to the earlier private staging export open-athena/snowball-arm-a-doom-rlvr-step40. Training used 256 H100s on cw-rno2a with arm-a-rlvr@2026.12.22.1 and the #115 structure-closure sidecar. December policy: marin-2026-12-10 / marin-2026-12-10-together, 23 benchmarks. Key scores: GPQA-Diamond 70.20%, IFBench 52.33%, LiveCodeBench 80.57%, SWE-bench Verified 33.3% in-run.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2",
+          "text": "v0.2 model card: lineage, selection table and full 23-benchmark December-policy table"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/9691#issuecomment-8055025563",
+          "text": "Final 23/23 December-policy evaluation results and provenance"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134",
+          "text": "SFT/Dr. Doom FTPO/RLVR campaign record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/222#issuecomment-8213830868",
+          "text": "December-policy comparison including v0.2 column"
+        },
+        {
+          "url": "https://public.applets.marina.oa.dev/a/bd6af83a-074d-46f8-a58b-2f4d9b1e25c4/",
+          "text": "Public December-policy and local agentic head-to-head evaluation applet"
+        }
+      ],
+      "retained": [
+        {
+          "label": "snowball-arm-a-doom-rlvr-step40 (v0.2 anchor export)",
+          "model": "open-athena/snowball-arm-a-doom-rlvr-step40",
+          "url": "https://huggingface.co/open-athena/snowball-arm-a-doom-rlvr-step40",
+          "note": "Identical 39 weight shard hashes; private-staging export of the same global step 40 checkpoint, used as the v0.2 anchor in logbook #191 merges."
+        }
+      ],
+      "confidence": "documented",
+      "status": "public release checkpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-24",
+        "basis": "Hub repository creation; public release announced 2026-12-25",
+        "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.2"
+      },
+      "short": "v0.2 · RLVR step 40"
+    },
+    {
+      "id": "open-athena/Marin-Snowball-67B-A2B-v0.25",
+      "title": "Marin Snowball 67B-A2B v0.25",
+      "model": "open-athena/Marin-Snowball-67B-A2B-v0.25",
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "inverse Arm A merge",
+        "linear weight merge",
+        "scale 0.50",
+        "M1-d"
+      ],
+      "summary": "Snowball v0.25 is M1-d from logbook #191: an inverse Arm A weight merge at scale 0.50 on v0.2 global step 40, with task vector October 5 SFT minus the Arm A start. It holds 78 attention gate and GatedNorm tensors at v0.2 values, changes 78.8152% of indexed scalars, and is the only knowledge-merge candidate released. All 23 December-policy families verified: equal-weight mean 37.8% (chat 42.2%, agent 25.1%), a paired +2.67 pp gain over v0.2 (95% CI +1.60 to +3.75; 5 wins, 0 losses, 18 ties).",
+      "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.25",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Parents pinned to v0.2 revision b6bec6aa5681, October 5 SFT ac60d9401820 and Arm A SFT step-654 d8bb05e65575. Headline per-benchmark scores include GPQA-Diamond 75.42%, LiveCodeBench 86.73%, FrontierScience Olympiad 55.00%, SuperGPQA-2500 50.84%, MRCR 29.34%, DS-1000 43.50% and SWE-bench Science 11.02%. It also beat Qwen3.6-35B-A3B on 1 of 23 December families (-13.25 pp overall, 95% CI -14.49 to -12.01) and passed 17/30 local sandboxed agentic trials vs Qwen 24/30. DS-1000 repeat analysis: marin#13964.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.25",
+          "text": "v0.25 model card: M1-d lineage, 23-family December table and Qwen head-to-head"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experiment record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/222#issuecomment-8213830868",
+          "text": "December-policy 23-family comparison and Qwen3.6-35B-A3B head-to-head"
+        },
+        {
+          "url": "https://public.applets.marina.oa.dev/a/bd6af83a-074d-46f8-a58b-2f4d9b1e25c4/",
+          "text": "Public December-policy and local agentic head-to-head evaluation applet"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public release checkpoint",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-28",
+        "basis": "Hub repository creation after M1-d sealed evaluation",
+        "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.25"
+      },
+      "short": "v0.25 · M1-d merge"
+    },
+    {
+      "id": "open-athena/Marin-Snowball-67B-A2B-v0.25-MLX-4bit",
+      "title": "v0.25 MLX 4-bit (mixed 4/8-bit)",
+      "model": "open-athena/Marin-Snowball-67B-A2B-v0.25-MLX-4bit",
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.25"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "MLX",
+        "4-bit quantization",
+        "mixed 4/8-bit",
+        "Apple Silicon"
+      ],
+      "summary": "MLX mixed-precision build of Snowball v0.25 (BF16 source revision 71426a56db8b033a8ada25367f265f7bdc0ee90d) for Apple Silicon: routed experts 4-bit, other quantized linears 8-bit, group size 64, with gated norms and attention gate unquantized. Parity passed both short and ≥2,048-position gates against bf16 vLLM; the card repeats the v0.25 23-family December-policy and local agentic head-to-head tables. Requires mlx-lm 0.32.2 and --trust-remote-code.",
+      "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.25-MLX-4bit",
+      "flops": "FLOPs unknown · inference conversion (no training)",
+      "notes": "Build SHA-256 04d9afdb821b314e64cf1f08d7f9be9aa29f44a4843afff8cf64d6046fd65d91; golden SHA-256 2bcc89a9f7250b3752dff960d66eb926b51073e4df92a2a1656d0d67d396157a. This mixed4 MLX build was used for the local sandboxed agentic head-to-head (17/30 trials passed vs Qwen 24/30).",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.25-MLX-4bit",
+          "text": "MLX build card, parity table, December-policy table and local agentic head-to-head"
+        },
+        {
+          "url": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.25",
+          "text": "Source BF16 checkpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public release checkpoint; inference build",
+      "stage": "MLX 4-bit",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-29",
+        "basis": "Hub repository creation",
+        "source": "https://huggingface.co/open-athena/Marin-Snowball-67B-A2B-v0.25-MLX-4bit"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-67B-A2B-Identity-CD16-2026.10.26",
+      "title": "Identity context distillation CD16",
+      "model": "open-athena/Snowball-67B-A2B-Identity-CD16-2026.10.26",
+      "parents": [
+        "open-athena/Snowball-Smartie-RL-2026.10.15.32-step14"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "context distillation",
+        "identity data"
+      ],
+      "summary": "Sixteen supervised fine-tuning updates of identity context distillation from v0.1 (revision adc0078a), with v0.1 plus a first-person identity system prompt as teacher and the student trained to answer without it; about 96% of supervised tokens are non-identity replay/control rows. Teacher-forced identity NLL fell from 8.85 to 1.45 nats/token for the name and 14.02 to 0.011 for the creator, and most capabilities stayed within noise, but BFCL parity fell about 20 points (27.6%→7.3% against v0.1 with the identity prompt) and third-person identity intrusions rose. Research checkpoint, not a release.",
+      "source": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-CD16-2026.10.26",
+      "flops": "≈1.3×10¹⁶ FLOPs · 6ND proxy for 1.05M token positions",
+      "notes": "16 updates × batch 8 × sequence 8,192 = 1.05M token positions; excludes attention and inherited pretraining. Teacher teacher-forced generations and training used 4 nodes × 8 H100 (24.7 H100-hours). Training data public at open-athena/Snowball-67B-A2B-Identity-CD16-Data-2026.10.26.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-CD16-2026.10.26",
+          "text": "CD16 model card: recipe, data QC, identity and capability results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10695",
+          "text": "Identity SFT campaign issue"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research checkpoint; not a release",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-26",
+        "basis": "Date in repository name; Hub repository created same day",
+        "source": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-CD16-2026.10.26"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-67B-A2B-Identity-PathB-A11-2026.10.30",
+      "title": "Identity SFT A11 · 72 updates · zero thinking-ON rows",
+      "model": "open-athena/Snowball-67B-A2B-Identity-PathB-A11-2026.10.30",
+      "parents": [
+        "open-athena/Snowball-Smartie-RL-2026.10.15.32-step14"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "identity data",
+        "Path B"
+      ],
+      "summary": "Path B identity SFT arm carried to 72 updates from a fresh v0.1 initialization (independent of A3) with zero thinking-ON identity rows, seed 310, batch 8 and LR 2e-6. BFCL mean 31.22% over five complete 123-task evaluations (+3.58 pp vs fresh v0.1, 95% CI -0.49 to +7.48); GSM8K -1.34 pp and MATH500 -0.27 pp. A11's reasoning invents a system message in 16/52 core identity rows; the card notes A11 is not the highest-scoring Path B arm and is not a release candidate.",
+      "source": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-PathB-A11-2026.10.30",
+      "flops": "FLOPs unknown · small identity SFT, token accounting not stated",
+      "notes": "Same frozen training ledger as A3 for the first 36 updates but trained independently from v0.1 weights with fresh optimizer; zero thinking-ON identity rows. Registered A11 − A9 contrast +6.67 pp [+2.76, +10.41]. Native-boundary read: thinking OFF 27 final canonical names / 39 creator credits, thinking ON 31/37; think span closed 48/52.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-PathB-A11-2026.10.30",
+          "text": "A11 card: recipe, BFCL/GSM8K/MATH500 results and defect statement"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10695",
+          "text": "Identity SFT campaign issue"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research checkpoint; not a release candidate",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-30",
+        "basis": "Date in repository name; Hub repository created 2026-11-03",
+        "source": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-PathB-A11-2026.10.30"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-67B-A2B-Identity-PathB-M49-2026.10.30",
+      "title": "Identity merge M49 · 0.51 A3 + 0.49 A8a",
+      "model": "open-athena/Snowball-67B-A2B-Identity-PathB-M49-2026.10.30",
+      "parents": [
+        "open-athena/Snowball-67B-A2B-Identity-PathB-A3-2026.10.30",
+        "open-athena/Snowball-67B-A2B-Identity-PathB-A8a-2026.10.30"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "linear merge",
+        "0.51 A3 + 0.49 A8a"
+      ],
+      "summary": "Linear weight merge W = 0.51·A3 + 0.49·A8a computed in FP32 accumulation with a single final cast, keeping the 26 FP32 router biases and 256 protected rows. BFCL mean 29.47% over four scored runs (slot 1 exhausted, n=4); paired vs fresh v0.1 +1.83 pp [-1.75, +4.88] and vs A8a +3.29 pp [+0.41, +6.18]. GSM8K fell -1.59 pp [-2.45, -0.76], tripping the pre-stated stop line; a research artifact with a known capability regression, not a candidate for release.",
+      "source": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-PathB-M49-2026.10.30",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Parents are the Path B A3 and A8a checkpoints, both trained from v0.1. Merge recipe, manifest, per-tensor hashes and changed-entry fractions are in merge-recipe.json, merge-manifest.json and KEEP.md. GSM8K mean three-decode accuracy 90.52% vs v0.1 92.12%; MATH500 92.07% vs 92%.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-PathB-M49-2026.10.30",
+          "text": "M49 card: 0.51·A3 + 0.49·A8a merge recipe, BFCL and paired eval results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10695",
+          "text": "Identity SFT campaign issue"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research checkpoint; known capability regression",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-30",
+        "basis": "Date in repository name; Hub repository created 2026-11-03",
+        "source": "https://huggingface.co/open-athena/Snowball-67B-A2B-Identity-PathB-M49-2026.10.30"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-67B-A2B-Chat-Aligned-Base-2026.10.22",
+      "title": "Snowball Chat-Aligned Base · 2026.10.22",
+      "model": "open-athena/Snowball-67B-A2B-Chat-Aligned-Base-2026.10.22",
+      "parents": [
+        "lce-qk175"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "three-stage chat/thinking/terminal SFT"
+      ],
+      "summary": "Three-stage SFT of the Snowball 262K base qk175: WildChat chat stage (0.54B tokens, 255 updates), Nemotron science-reasoning thinking stage (1.31B tokens, 626 updates), and Nemotron-Terminal agent stage (2.50B tokens, 1,193 updates), each with a fresh optimizer, to give four MoE architectures a comparable chat-capable starting point for an OPD/fine-tuning interference experiment. All protocol gates passed except agent JSON parse rate (93.0% vs ≥95% target); a 30-task SWE-bench Verified probe scored 5/30 and about 95% of plain prompts still receive Terminus-2 JSON because terminal data was the last stage.",
+      "source": "https://huggingface.co/open-athena/Snowball-67B-A2B-Chat-Aligned-Base-2026.10.22",
+      "flops": "≈5.2×10¹⁹ FLOPs · 6ND proxy for 4.35B SFT tokens",
+      "notes": "6 × 2B active parameters × (0.54B + 1.31B + 2.50B) tokens; excludes attention and inherited pretraining. Three stages each one epoch of packed 32,768-token sequences, Adam lr 5e-6 cosine decay, weight decay 0, gradient clip 1.0, batch 64 on 64 H100s. Context 262,144 positions in config, tokenizer 131,072.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-67B-A2B-Chat-Aligned-Base-2026.10.22",
+          "text": "Chat-aligned base card: three-stage recipe, protocol gates and known limits"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research checkpoint; starting point for an OPD experiment",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-22",
+        "basis": "Date in repository name; Hub repository created 2026-10-30",
+        "source": "https://huggingface.co/open-athena/Snowball-67B-A2B-Chat-Aligned-Base-2026.10.22"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-Smartie-RL-2026.10.19.57-step8",
+      "title": "Smartie .57 · repository-setup continuation · step 8",
+      "model": "open-athena/Snowball-Smartie-RL-2026.10.19.57-step8",
+      "parents": [
+        "open-athena/Snowball-Smartie-RL-2026.10.15.32-step14"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "async RLOO-N",
+        "repository-setup continuation"
+      ],
+      "summary": "User-selected update-8 checkpoint from Smartie run 2026.10.19.57, a continuation from .32 step 14 (Snowball v0.1) with a fresh optimizer, 1,661 SWE-Smith repository-setup tasks plus 1,661 structural tasks, LR 4e-6, 128 H100 policy GPUs and 48 inference GPUs. At update 8 development panels scored SWE-bench Verified 33.33% (10/30), BFCL-Parity 66.67% (20/30), OpenThoughts-TBLite 13.33% (4/30), SWE-Smith repair 34.34% (34/99), structural mean reward 60.08%. Later updates regressed and the run was cancelled on 2026-10-20; an experimental checkpoint, not a release.",
+      "source": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.19.57-step8",
+      "flops": "FLOPs unknown · policy and rollout totals not audited",
+      "notes": "Initializer Smartie .32 update 14 revision 6783e9743478bd25a9ce03ab3460e84d6a9814b0. Update 8 counts eight updates in this continuation and excludes the initializer's 14 updates. Training inputs contain private data and are not public; exact resolved launch config, validation series and figure are in the repo.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.19.57-step8",
+          "text": "Smartie .57 step-8 model card: initialization, development panels and provenance"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10305",
+          "text": "Smartie RL campaign report"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; experimental continuation checkpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-19",
+        "basis": "Run identity date 2026.10.19.57",
+        "source": "https://huggingface.co/open-athena/Snowball-Smartie-RL-2026.10.19.57-step8"
+      }
+    },
+    {
+      "id": "open-athena/snowball-67b-a2b-lce-r4-262k-step157916",
+      "title": "Snowball 67B-A2B LCE r4 262K · step 157,916",
+      "model": "open-athena/snowball-67b-a2b-lce-r4-262k-step157916",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "LCE",
+        "262K context",
+        "r4 decontaminated mix"
+      ],
+      "summary": "BF16 Hugging Face export of the sealed 916-step (~61.5B tokens) long-context extension run at 262,144 sequence length on the decontaminated r4 ~200B natural/code/synthetic long-context mix (marin-logbooks#162), continuing from snowball-67b-a2b-base-262k-qk175-skew8 step 157,000 (conceptual step 157,916).",
+      "source": "https://huggingface.co/open-athena/snowball-67b-a2b-lce-r4-262k-step157916",
+      "flops": "≈7.4×10²⁰ FLOPs · 6ND proxy for 61.5B tokens",
+      "notes": "6 × 2B active parameters × 61.5B tokens; excludes attention and inherited pretraining. Source Levanter checkpoint step-916 and HF export recorded in the card; run path snowball-lce-mix-262k-16node/2026.12.23.1.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/snowball-67b-a2b-lce-r4-262k-step157916",
+          "text": "LCE r4 export card: base pin, run identity and source checkpoint"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/162",
+          "text": "LCE mix experiment record"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint",
+      "stage": "LCE",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-23",
+        "basis": "Source checkpoint run identity 2026.12.23.1; repository uploaded 2026-12-29",
+        "source": "https://huggingface.co/open-athena/snowball-67b-a2b-lce-r4-262k-step157916"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Continuation-Tool-Retention",
+      "title": "BFCL continuation + tool retention",
+      "model": "open-athena/Grug-67B-A2B-Continuation-Tool-Retention",
+      "parents": [
+        "open-athena/Grug-67B-A2B-BFCL-Protocol-FTPO"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "FTPO",
+        "masked supervised closure",
+        "continuation controls"
+      ],
+      "summary": "Continuation + tool retention candidate from run 2026.10.13.18 global step 2, trained from BFCL-Protocol-FTPO with FTPO plus masked supervised loss on verified missing closing sequences, continuation controls and repeated-opener retention examples. BFCL-Parity @ Pi scored 36.04% vs initializer 30.76% over six evaluation runs; MATH500 91.17 vs 92.33, HumanEval+ 72.56 vs 66.87, IFBench 27.17 vs 27.00. Nested JSON and escaped-string syntax-completion targets were missed and premature closures rose on some controls; narrow research result.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Continuation-Tool-Retention",
+      "flops": "FLOPs unknown · 2-update FTPO rollout totals not audited",
+      "notes": "Initializer Grug-67B-A2B-BFCL-Protocol-FTPO revision d761ea0a94500c2aa24aa4cd71b5a149d962e5c8. Two training updates, batch 64, AdamW lr 4e-6, clip 0.5, 40 H100s (32 policy + 8 inference), runtime MarinSkyRL 822d200ed79e. Capability numbers average six runs per model; not a general solution to structured generation.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Continuation-Tool-Retention",
+          "text": "Model card: initializer, FTPO/closure recipe, capability and structure-closure results"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; narrow research result",
+      "stage": "FTPO",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-13",
+        "basis": "Run identity 2026.10.13.18",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Continuation-Tool-Retention"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-05-2026.10.14",
+      "title": "Campaign 4 · adaptive-delta-05",
+      "model": "open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-05-2026.10.14",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Step12-2026.10.02",
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Reference-KL-Step20-2026.10.04"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "adaptive expert transfer",
+        "routed-expert grafting"
+      ],
+      "summary": "Rank 2 by final four-target sum across all 71 sealed Campaign 4 candidates. Transfers selected routed-expert rows from Reference-KL Step20 into Antidoom Step12, preserving 91.82% of Base scalar weights bit-for-bit (8.1841% changed; support 23.37%). Fixed-policy scores: HumanEval+ 76.83%, MBPP+ 73.02%, OlympiadBench 36.00%, BFCL-Parity/Pi 27.64%, MATH500 94.00%; four-target sum 213.49.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-05-2026.10.14",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Base pinned to Antidoom RLVR1 Step12 revision 50fe2f48 and extraction target Reference-KL Step20 revision fd07ef0f. Provenance under provenance/campaign4 in the repository; all scores are single-run development results under the October 2026 pinned evaluation policy, not broad generalization estimates.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-05-2026.10.14",
+          "text": "Model card: adaptive-delta-05 recipe, pinned parents, changed fraction and fixed-policy scores"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; research merge candidate",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-14",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-05-2026.10.14"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-06-2026.10.14",
+      "title": "Campaign 4 · adaptive-delta-06",
+      "model": "open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-06-2026.10.14",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Step12-2026.10.02",
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Reference-KL-Step20-2026.10.04"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "adaptive expert transfer",
+        "routed-expert grafting"
+      ],
+      "summary": "Rank 3 by final four-target sum across all 71 sealed Campaign 4 candidates. Transfers selected routed-expert rows from Reference-KL Step20 into Antidoom Step12, preserving 90.53% of Base scalar weights bit-for-bit (9.4694% changed; support 27.11%). Fixed-policy scores: HumanEval+ 76.22%, MBPP+ 73.81%, OlympiadBench 35.00%, BFCL-Parity/Pi 28.46%, MATH500 93.00%; four-target sum 213.48.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-06-2026.10.14",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Base pinned to Antidoom RLVR1 Step12 revision 50fe2f48 and extraction target Reference-KL Step20 revision fd07ef0f. Provenance under provenance/campaign4 in the repository; all scores are single-run development results under the October 2026 pinned evaluation policy, not broad generalization estimates.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-06-2026.10.14",
+          "text": "Model card: adaptive-delta-06 recipe, pinned parents, changed fraction and fixed-policy scores"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; research merge candidate",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-14",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-06-2026.10.14"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-08-2026.10.14",
+      "title": "Campaign 4 · adaptive-delta-08",
+      "model": "open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-08-2026.10.14",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Step12-2026.10.02",
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Reference-KL-Step20-2026.10.04"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "adaptive expert transfer",
+        "routed-expert grafting"
+      ],
+      "summary": "Rank 1 by final four-target sum across all 71 sealed Campaign 4 candidates. Transfers selected routed-expert rows from Reference-KL Step20 into Antidoom Step12, preserving 90.53% of Base scalar weights bit-for-bit (9.4694% changed; support 27.11%). Fixed-policy scores: HumanEval+ 83.54%, MBPP+ 74.07%, OlympiadBench 34.33%, BFCL-Parity/Pi 28.46%, MATH500 93.60%; four-target sum 220.40.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-08-2026.10.14",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Base pinned to Antidoom RLVR1 Step12 revision 50fe2f48 and extraction target Reference-KL Step20 revision fd07ef0f. Provenance under provenance/campaign4 in the repository; all scores are single-run development results under the October 2026 pinned evaluation policy, not broad generalization estimates.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-08-2026.10.14",
+          "text": "Model card: adaptive-delta-08 recipe, pinned parents, changed fraction and fixed-policy scores"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; research merge candidate",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-14",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Adaptive-Delta-08-2026.10.14"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-06-2026.10.13",
+      "title": "Campaign 4 · serial-06",
+      "model": "open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-06-2026.10.13",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Step12-2026.10.02",
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Reference-KL-Step20-2026.10.04"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "DARE-TIES + isospectral merge",
+        "routed-expert grafting"
+      ],
+      "summary": "Best checkpoint by summed score across the four transfer targets in the fourth Snowball/Grug model-merging campaign. Two-stage merge transfers Reference-KL Step20 weight updates into Antidoom Step12 on the first 24 experts per layer in the frozen R25 ordering (9.1447% of Base scalars): DARE-TIES then offline isospectral merging retaining 0.50 of modes. Preserves 97.60% of Base scalar weights bit-for-bit (2.4021% changed). Fixed-policy scores: HumanEval+ 75.00%, MBPP+ 68.52%, OlympiadBench 27.67%, BFCL-Parity/Pi 15.45%, MATH500 94.00%; four-target sum 186.63.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-06-2026.10.13",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Base pinned to Antidoom RLVR1 Step12 revision 50fe2f48 and extraction target Reference-KL Step20 revision fd07ef0f. Provenance under provenance/campaign4 in the repository; all scores are single-run development results under the October 2026 pinned evaluation policy, not broad generalization estimates.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-06-2026.10.13",
+          "text": "Model card: serial-06 recipe, pinned parents, changed fraction and fixed-policy scores"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; research merge candidate",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-13",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-06-2026.10.13"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-Transfer-06-2026.10.14",
+      "title": "Campaign 4 · serial-transfer-06",
+      "model": "open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-Transfer-06-2026.10.14",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Step12-2026.10.02",
+        "open-athena/Grug-67B-A2B-Antidoom-RLVR1-Reference-KL-Step20-2026.10.04"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "two-stage routed-expert transfer",
+        "routed-expert grafting"
+      ],
+      "summary": "Highest-scoring sealed Campaign 4 checkpoint at publication time by four-target sum. Transfers selected routed-expert rows from Reference-KL Step20 into Antidoom Step12: stage 1 copies the 32 highest-ranked BFCL-enriched experts per MoE layer; stage 2 keeps those rows and applies 0.75 of the extraction-target delta to another 32 ranked rows in ordinary layers and remaining rows in layers 1, 6, 11, 16, 21. Preserves 90.11% of Base scalars bit-for-bit (9.887% changed; support 28.61%). Fixed-policy scores: HumanEval+ 71.34%, MBPP+ 69.31%, OlympiadBench 28.00%, BFCL-Parity/Pi 30.08%, MATH500 94.60%; four-target sum 198.73.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-Transfer-06-2026.10.14",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Base pinned to Antidoom RLVR1 Step12 revision 50fe2f48 and extraction target Reference-KL Step20 revision fd07ef0f. Provenance under provenance/campaign4 in the repository; all scores are single-run development results under the October 2026 pinned evaluation policy, not broad generalization estimates.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-Transfer-06-2026.10.14",
+          "text": "Model card: serial-transfer-06 recipe, pinned parents, changed fraction and fixed-policy scores"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; research merge candidate",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-14",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Merge-Campaign4-Serial-Transfer-06-2026.10.14"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Lean-Snowball-Arm1-Goedel-step570",
+      "title": "Lean Arm 1 · Goedel-Prover-V3 · step 570",
+      "model": "open-athena/Grug-67B-A2B-Lean-Snowball-Arm1-Goedel-step570",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "Lean 4",
+        "theorem proving",
+        "Phase 2b SFT recipe"
+      ],
+      "summary": "Arm 1 (Goedel-only) from the Lean on Snowball SFT experiment: 7,422 audited PrincetonPLI/Goedel-Prover-V3-train multi-turn compiler-interactive Lean 4 trajectories (920.8M total / 501.93M supervised tokens; 5,031 packed 262K sequences), 7.26 passes and 571 optimizer steps (exported step-570) with the Phase 2b SFT recipe (lr 3e-4, seq 262,144, batch 64, 16× H100×8). The card's compiler protocol scores miniF2F 48.77% avg8 vs base 13.82% and ProofNet-Verified 21.96% vs 1.30%; one-reply miniF2F 21.57% vs 20.85% and ProofNet 1.54% vs 1.58%.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm1-Goedel-step570",
+      "flops": "FLOPs unknown · SFT position accounting not fully stated",
+      "notes": "Base pinned to open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21 revision fe666478454e79fe6027a0bab0388d9abd68f51a. Recipe: Phase 2b SFT, bf16 weights, seq_len 262,144, batch 64, z_loss 1e-4, MuonH-family lr 3e-4 with warmup 0.03 and cosine to 0.1, on 16× H100×8 nodes. Lean kernel grader #12511 fixed Lean v4.34.1, avg8, max_tokens 32,768, zero grader failures; Part B compiler caveat noted on cards.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm1-Goedel-step570",
+          "text": "Model card: data mix, training recipe and Lean evaluation tables"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball experiment record"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-19",
+        "basis": "Hub repository creation; Stage 2b SFT recipe, 571 optimizer steps; exported step-570",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm1-Goedel-step570"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Lean-Snowball-Arm2-Nemotron-step267",
+      "title": "Lean Arm 2 · Nemotron verified Lean proofs · step 267",
+      "model": "open-athena/Grug-67B-A2B-Lean-Snowball-Arm2-Nemotron-step267",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "Lean 4",
+        "theorem proving",
+        "Phase 2b SFT recipe"
+      ],
+      "summary": "Arm 2 (verified one-reply Lean proofs) from Lean on Snowball: 86,642 verified Nemotron Lean 4 one-reply proofs (605.8M total / 501.94M supervised tokens; 2,364 packed 262K sequences), 7.26 passes and 268 optimizer steps (exported step-267) with the Phase 2b SFT recipe. One-reply miniF2F 30.38% avg8 vs base 20.85% (pass@8 54.10%) and ProofNet-Verified 4.66% vs 1.58%; compiler miniF2F 13.06% vs 13.82% and ProofNet 1.47% vs 1.30%.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm2-Nemotron-step267",
+      "flops": "FLOPs unknown · SFT position accounting not fully stated",
+      "notes": "Base pinned to open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21 revision fe666478454e79fe6027a0bab0388d9abd68f51a. Recipe: Phase 2b SFT, bf16 weights, seq_len 262,144, batch 64, z_loss 1e-4, MuonH-family lr 3e-4 with warmup 0.03 and cosine to 0.1, on 16× H100×8 nodes. Lean kernel grader #12511 fixed Lean v4.34.1, avg8, max_tokens 32,768, zero grader failures; Part B compiler caveat noted on cards.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm2-Nemotron-step267",
+          "text": "Model card: data mix, training recipe and Lean evaluation tables"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball experiment record"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-19",
+        "basis": "Hub repository creation; Stage 2b SFT recipe, 268 optimizer steps; exported step-267",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm2-Nemotron-step267"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+      "title": "Lean Arm 3 · Goedel + Nemotron combined · step 785",
+      "model": "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "Lean 4",
+        "theorem proving",
+        "Phase 2b SFT recipe"
+      ],
+      "summary": "Arm 3 (combined agentic + whole-proof SFT) from Lean on Snowball: 94,064 rows (7,422 Goedel-Prover-V3 multi-turn traces plus 86,642 verified Nemotron one-reply Lean proofs; 1,526.6M total / 1,003.87M supervised tokens; 6,932 packed 262K sequences), 7.26 epochs and 786 optimizer steps (exported step-785). Compiler miniF2F 62.91% avg8 vs base 13.82% and ProofNet-Verified 31.65% vs 1.30%; one-reply miniF2F 35.81% vs 20.85% and ProofNet 4.83% vs 1.58%. Arm 3 step 785 is the Lean donor for the #191 Lean task-vector merges.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+      "flops": "FLOPs unknown · SFT position accounting not fully stated",
+      "notes": "Base pinned to open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21 revision fe666478454e79fe6027a0bab0388d9abd68f51a. Recipe: Phase 2b SFT, bf16 weights, seq_len 262,144, batch 64, z_loss 1e-4, MuonH-family lr 3e-4 with warmup 0.03 and cosine to 0.1, on 16× H100×8 nodes. Lean kernel grader #12511 fixed Lean v4.34.1, avg8, max_tokens 32,768, zero grader failures; Part B compiler caveat noted on cards.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+          "text": "Model card: data mix, training recipe and Lean evaluation tables"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball experiment record"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-20",
+        "basis": "Hub repository creation; Stage 2b SFT recipe, 786 optimizer steps (~7.28B supervised tokens); exported step-785",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-SFTScale134-OpenThoughts-Agent-n31623",
+      "title": "SFTScale134 · OpenThoughts-Agent · 31,623 traces",
+      "model": "open-athena/Grug-67B-A2B-SFTScale134-OpenThoughts-Agent-n31623",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "agentic SFT data scaling",
+        "MuonH"
+      ],
+      "summary": "Phase 1 31,623-trace dose of the within-recipe agentic SFT data-scaling study from the October 5 Snowball SFT base: nested subset of OpenThoughts-Agent-SFT-100K (SWE-Smith, SuperUser, synthetic Tezos and IssueTasks; GLM-4.7 teacher; Terminus-2 harness), permanent endpoint step-159 (ceil(31,623/200) updates), 256 sequences × 262,144 tokens, MuonH lr 5e-5, constant schedule. Sealed #134 results: SWE-100 53.61% vs base 36.70%, Terminal-Bench 2 19.84% vs 12.40%, BFCL 76.09% vs 68.56%, AIME 75.47% (below the 90% coverage rule) vs 46.93%.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-OpenThoughts-Agent-n31623",
+      "flops": "≈1.28×10²⁰ FLOPs · 6ND proxy for 159 × 256 × 262,144 scheduled positions",
+      "notes": "159 updates × 256 sequences × 262,144 tokens = 10.67B scheduled positions; 6 × 2B active parameters; excludes attention and inherited pretraining. The 31,623-trace subset is nested inside the larger 94,334-trace release. Recorded endpoint: 159 updates; base pinned to 10-05 SFT revision ac60d9401820953943f5a56e06f36e13c86b12d6. All scores from sealed #134 study records; benchmark families overlap the training mixtures and are development results.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-OpenThoughts-Agent-n31623",
+          "text": "Model card: trace dose, recipe, export details and sealed #134 evaluation table"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134",
+          "text": "Within-recipe agentic SFT data scaling campaign"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-21",
+        "basis": "Hub repository creation; sealed #134 dose study",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-OpenThoughts-Agent-n31623"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-DeepSWE-n6177",
+      "title": "SFTScale134 · Ricardo Olmedo DeepSWE-only · 6,177 traces",
+      "model": "open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-DeepSWE-n6177",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "agentic SFT data scaling",
+        "MuonH"
+      ],
+      "summary": "Phase 3 largest-dose DeepSWE-only arm of the within-recipe agentic SFT data-scaling study from the October 5 Snowball SFT base: 6,177 deepswe trajectories from ricdomolm/deepseek-synthetic (CC BY-NC 4.0, non-commercial), permanent endpoint at 31 updates with the shared Exp1 MuonH lr 5e-5 recipe. Sealed held-out/retention results: IMO-AnswerBench 50.85% vs base 64.29%, IMO-ProofBench 20.01% vs 33.10%, HealthBench 27.69% vs 35.52%, SWE-bench Pro V2 5.14% vs 5.94%, PaperBench Code-Dev 0.18% vs 0.67%, Terminal-Bench 2.1 1.84% vs 4.20%, SWE-bench Science 0.00% vs 0.00%.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-DeepSWE-n6177",
+      "flops": "≈2.5×10¹⁹ FLOPs · 6ND proxy for 31 × 256 × 262,144 scheduled positions",
+      "notes": "31 updates × 256 sequences × 262,144 tokens = 2.08B scheduled positions; 6 × 2B active parameters; excludes attention and inherited pretraining. Weights under OpenMDW 1.1 but training data CC BY-NC 4.0 carries the non-commercial restriction. Recorded endpoint: 31 updates; base pinned to 10-05 SFT revision ac60d9401820953943f5a56e06f36e13c86b12d6. All scores from sealed #134 study records; benchmark families overlap the training mixtures and are development results.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-DeepSWE-n6177",
+          "text": "Model card: trace dose, recipe, export details and sealed #134 evaluation table"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134",
+          "text": "Within-recipe agentic SFT data scaling campaign"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; training data CC BY-NC 4.0 non-commercial",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-21",
+        "basis": "Hub repository creation; sealed #134 dose study",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-DeepSWE-n6177"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-Synthetic-n91630",
+      "title": "SFTScale134 · Ricardo Olmedo Synthetic pooled · 91,630 traces",
+      "model": "open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-Synthetic-n91630",
+      "parents": [
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "agentic SFT data scaling",
+        "MuonH"
+      ],
+      "summary": "Phase 3 largest-dose pooled arm of the within-recipe agentic SFT data-scaling study from the October 5 Snowball SFT base: 91,630 trajectories pooling seven non-AAII splits of ricdomolm/deepseek-synthetic (CC BY-NC 4.0, non-commercial), permanent endpoint step-459, 256 sequences × 262,144 tokens, MuonH lr 5e-5. Scores reflect fitting target splits plus transfer: IMO-AnswerBench 82.02% vs base 64.29%, IMO-ProofBench 60.27% vs 33.10%, HealthBench 60.11% vs 35.52%, SWE-bench Pro V2 43.15% vs 5.94%, PaperBench Code-Dev 23.62% vs 0.67%, held-out Terminal-Bench 2.1 14.08% vs 4.20%, SWE-bench Science 2.97% vs 0.00%.",
+      "source": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-Synthetic-n91630",
+      "flops": "≈3.7×10²⁰ FLOPs · 6ND proxy for 459 × 256 × 262,144 scheduled positions",
+      "notes": "459 updates × 256 sequences × 262,144 tokens = 30.8B scheduled positions; 6 × 2B active parameters; excludes attention and inherited pretraining. Weights under OpenMDW 1.1 but training data CC BY-NC 4.0 carries the non-commercial restriction. Recorded endpoint: 459 updates; base pinned to 10-05 SFT revision ac60d9401820953943f5a56e06f36e13c86b12d6. All scores from sealed #134 study records; benchmark families overlap the training mixtures and are development results.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-Synthetic-n91630",
+          "text": "Model card: trace dose, recipe, export details and sealed #134 evaluation table"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/134",
+          "text": "Within-recipe agentic SFT data scaling campaign"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; training data CC BY-NC 4.0 non-commercial",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-21",
+        "basis": "Hub repository creation; sealed #134 dose study",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-SFTScale134-RicardoOlmedo-Synthetic-n91630"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step222-2026.10.25",
+      "title": "Datakit SFT reproduction · step 222",
+      "model": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step222-2026.10.25",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "cold-start reproduction",
+        "262K packed"
+      ],
+      "summary": "Step-222 checkpoint from the CoreWeave cold-start reproduction of the 10-05 Datakit SFT mixture from the Snowball 262K base qk175-skew8: 216 sources, about 20.35% replay, 4,750-update reference schedule, LR 5e-5 no warmup, fresh optimizer and frozen router biases; training used 128 H100s then resumed from step 471 on 256 H100s. Exports at steps 222/471/1024/1536/2048/2338 were verified (39 shards, 502 tensor mappings); step 222 improved after fixing missing stop token and thinking enablement. The repository is gated (automatic approval); issue #10799 records the corrected evaluation cohort.",
+      "source": "https://github.com/marin-community/marin/issues/10799",
+      "flops": "FLOPs unknown · cold-start SFT reproduction; per-checkpoint accounting not published",
+      "notes": "Step-222..2338 reproduction run under CoreWeave cw-rno2a. Model size 67.08B parameters, 26 layers, hidden 2,560, 256 routed experts top-4 plus shared expert; scheduled positions 262,144 × 256 per update; evaluation under policy #10197. Gated repository card not anonymously readable.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step222-2026.10.25",
+          "text": "Gated model repository (automatic gate) for this reproduction checkpoint"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10799",
+          "text": "Cold-start SFT H100 reproduction issue: recipe, export steps and eval cohort"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "gated research checkpoint; cold-start SFT reproduction",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-25",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step222-2026.10.25"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step471-2026.10.25",
+      "title": "Datakit SFT reproduction · step 471",
+      "model": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step471-2026.10.25",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "cold-start reproduction",
+        "262K packed"
+      ],
+      "summary": "Step-471 checkpoint from the CoreWeave cold-start reproduction of the 10-05 Datakit SFT mixture from the Snowball 262K base qk175-skew8: 216 sources, about 20.35% replay, 4,750-update reference schedule, LR 5e-5 no warmup, fresh optimizer and frozen router biases; training used 128 H100s then resumed from step 471 on 256 H100s. Exports at steps 222/471/1024/1536/2048/2338 were verified (39 shards, 502 tensor mappings); step 222 improved after fixing missing stop token and thinking enablement. The repository is gated (automatic approval); issue #10799 records the corrected evaluation cohort.",
+      "source": "https://github.com/marin-community/marin/issues/10799",
+      "flops": "FLOPs unknown · cold-start SFT reproduction; per-checkpoint accounting not published",
+      "notes": "Step-222..2338 reproduction run under CoreWeave cw-rno2a. Model size 67.08B parameters, 26 layers, hidden 2,560, 256 routed experts top-4 plus shared expert; scheduled positions 262,144 × 256 per update; evaluation under policy #10197. Gated repository card not anonymously readable.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step471-2026.10.25",
+          "text": "Gated model repository (automatic gate) for this reproduction checkpoint"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10799",
+          "text": "Cold-start SFT H100 reproduction issue: recipe, export steps and eval cohort"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "gated research checkpoint; cold-start SFT reproduction",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-25",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step471-2026.10.25"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step1024-2026.10.28",
+      "title": "Datakit SFT reproduction · step 1024",
+      "model": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step1024-2026.10.28",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "cold-start reproduction",
+        "262K packed"
+      ],
+      "summary": "Step-1024 checkpoint from the CoreWeave cold-start reproduction of the 10-05 Datakit SFT mixture from the Snowball 262K base qk175-skew8: 216 sources, about 20.35% replay, 4,750-update reference schedule, LR 5e-5 no warmup, fresh optimizer and frozen router biases; training used 128 H100s then resumed from step 471 on 256 H100s. Exports at steps 222/471/1024/1536/2048/2338 were verified (39 shards, 502 tensor mappings); step 222 improved after fixing missing stop token and thinking enablement. The repository is gated (automatic approval); issue #10799 records the corrected evaluation cohort.",
+      "source": "https://github.com/marin-community/marin/issues/10799",
+      "flops": "FLOPs unknown · cold-start SFT reproduction; per-checkpoint accounting not published",
+      "notes": "Step-222..2338 reproduction run under CoreWeave cw-rno2a. Model size 67.08B parameters, 26 layers, hidden 2,560, 256 routed experts top-4 plus shared expert; scheduled positions 262,144 × 256 per update; evaluation under policy #10197. Gated repository card not anonymously readable.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step1024-2026.10.28",
+          "text": "Gated model repository (automatic gate) for this reproduction checkpoint"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10799",
+          "text": "Cold-start SFT H100 reproduction issue: recipe, export steps and eval cohort"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "gated research checkpoint; cold-start SFT reproduction",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-28",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step1024-2026.10.28"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step1536-2026.10.28",
+      "title": "Datakit SFT reproduction · step 1536",
+      "model": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step1536-2026.10.28",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "cold-start reproduction",
+        "262K packed"
+      ],
+      "summary": "Step-1536 checkpoint from the CoreWeave cold-start reproduction of the 10-05 Datakit SFT mixture from the Snowball 262K base qk175-skew8: 216 sources, about 20.35% replay, 4,750-update reference schedule, LR 5e-5 no warmup, fresh optimizer and frozen router biases; training used 128 H100s then resumed from step 471 on 256 H100s. Exports at steps 222/471/1024/1536/2048/2338 were verified (39 shards, 502 tensor mappings); step 222 improved after fixing missing stop token and thinking enablement. The repository is gated (automatic approval); issue #10799 records the corrected evaluation cohort.",
+      "source": "https://github.com/marin-community/marin/issues/10799",
+      "flops": "FLOPs unknown · cold-start SFT reproduction; per-checkpoint accounting not published",
+      "notes": "Step-222..2338 reproduction run under CoreWeave cw-rno2a. Model size 67.08B parameters, 26 layers, hidden 2,560, 256 routed experts top-4 plus shared expert; scheduled positions 262,144 × 256 per update; evaluation under policy #10197. Gated repository card not anonymously readable.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step1536-2026.10.28",
+          "text": "Gated model repository (automatic gate) for this reproduction checkpoint"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10799",
+          "text": "Cold-start SFT H100 reproduction issue: recipe, export steps and eval cohort"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "gated research checkpoint; cold-start SFT reproduction",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-28",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step1536-2026.10.28"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step2048-2026.10.29",
+      "title": "Datakit SFT reproduction · step 2048",
+      "model": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step2048-2026.10.29",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "cold-start reproduction",
+        "262K packed"
+      ],
+      "summary": "Step-2048 checkpoint from the CoreWeave cold-start reproduction of the 10-05 Datakit SFT mixture from the Snowball 262K base qk175-skew8: 216 sources, about 20.35% replay, 4,750-update reference schedule, LR 5e-5 no warmup, fresh optimizer and frozen router biases; training used 128 H100s then resumed from step 471 on 256 H100s. Exports at steps 222/471/1024/1536/2048/2338 were verified (39 shards, 502 tensor mappings); step 222 improved after fixing missing stop token and thinking enablement. The repository is gated (automatic approval); issue #10799 records the corrected evaluation cohort.",
+      "source": "https://github.com/marin-community/marin/issues/10799",
+      "flops": "FLOPs unknown · cold-start SFT reproduction; per-checkpoint accounting not published",
+      "notes": "Step-222..2338 reproduction run under CoreWeave cw-rno2a. Model size 67.08B parameters, 26 layers, hidden 2,560, 256 routed experts top-4 plus shared expert; scheduled positions 262,144 × 256 per update; evaluation under policy #10197. Gated repository card not anonymously readable.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step2048-2026.10.29",
+          "text": "Gated model repository (automatic gate) for this reproduction checkpoint"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10799",
+          "text": "Cold-start SFT H100 reproduction issue: recipe, export steps and eval cohort"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "gated research checkpoint; cold-start SFT reproduction",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-29",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step2048-2026.10.29"
+      }
+    },
+    {
+      "id": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step2338-2026.10.29",
+      "title": "Datakit SFT reproduction · step 2338",
+      "model": "open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step2338-2026.10.29",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "cold-start reproduction",
+        "262K packed"
+      ],
+      "summary": "Step-2338 checkpoint from the CoreWeave cold-start reproduction of the 10-05 Datakit SFT mixture from the Snowball 262K base qk175-skew8: 216 sources, about 20.35% replay, 4,750-update reference schedule, LR 5e-5 no warmup, fresh optimizer and frozen router biases; training used 128 H100s then resumed from step 471 on 256 H100s. Exports at steps 222/471/1024/1536/2048/2338 were verified (39 shards, 502 tensor mappings); step 222 improved after fixing missing stop token and thinking enablement. The repository is gated (automatic approval); issue #10799 records the corrected evaluation cohort.",
+      "source": "https://github.com/marin-community/marin/issues/10799",
+      "flops": "FLOPs unknown · cold-start SFT reproduction; per-checkpoint accounting not published",
+      "notes": "Step-222..2338 reproduction run under CoreWeave cw-rno2a. Model size 67.08B parameters, 26 layers, hidden 2,560, 256 routed experts top-4 plus shared expert; scheduled positions 262,144 × 256 per update; evaluation under policy #10197. Gated repository card not anonymously readable.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step2338-2026.10.29",
+          "text": "Gated model repository (automatic gate) for this reproduction checkpoint"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/10799",
+          "text": "Cold-start SFT H100 reproduction issue: recipe, export steps and eval cohort"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "gated research checkpoint; cold-start SFT reproduction",
+      "stage": "SFT",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-10-29",
+        "basis": "Date in repository name",
+        "source": "https://huggingface.co/open-athena/Grug-67B-A2B-Datakit-SFT-Repro-262K-Step2338-2026.10.29"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-LongLoop-Plumbing-Step3-2026.11.09-r1",
+      "title": "Snowball long-loop plumbing · RL step 3",
+      "model": "open-athena/Snowball-LongLoop-Plumbing-Step3-2026.11.09-r1",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "async GS8 RL",
+        "plumbing smoke",
+        "24,576-token input / 8,192 output"
+      ],
+      "summary": "Terminal checkpoint (RL step 3) of a three-update async GS8 RL plumbing run following a small SFT smoke (32 H100s, 32k packed sequences, 15 updates, about 126M positions). The RL smoke used quick-loop non-agentic task families, GS8 and staleness 2 with a 24,576-token input and 8,192-token output budget; it is not the planned 50/50 agentic mixture or ~100k-context target geometry. The merged plumbing evaluation covered one task on each of 20 supported Micro210 paths (Tau3 excluded) and verified runtime coverage, not quality parity; historical provenance has explicit gaps and the run was not selected by five-step EMA validation reward.",
+      "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Plumbing-Step3-2026.11.09-r1",
+      "flops": "FLOPs unknown · SFT and RL totals not fully audited",
+      "notes": "Initialized from the shared Snowball base open-athena/snowball-67b-a2b-base-262k-qk175-skew8 at revision 058ecaf27b9e4f37219df221a51e7d490d58ec3d; source checkpoint `2026.11.09.4`, reused SFT 2026.11.08.8 and schema-2 export 2026.11.09.3. The SFT stage is not separately published; the node is the selected RL endpoint. Micro210 numbers are scored-attempt or equal-benchmark means, not fully sealed independent pass rates. Evidence: issue #11337 recipe ledger, logbook #49 and #11858 base statement.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Plumbing-Step3-2026.11.09-r1",
+          "text": "Model card: selected RL step, selection rule and source commit"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11337",
+          "text": "Run-ready Snowball recipes and Micro210 evaluation ledger"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11858",
+          "text": "Long-loop Exp1–Exp4 base and recipe comparison; names qk175-skew8 base"
+        }
+      ],
+      "retained": [],
+      "confidence": "inferred; long-loop pipeline uses the qk175-skew8 262K base, though the plumbing card does not name the initializer",
+      "status": "public checkpoint; selected RL endpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-11-09",
+        "basis": "Run identity source checkpoint `2026.11.09.4`, reused SFT 2026.11.08.8 and schema-2 export 2026.11.09.3",
+        "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Plumbing-Step3-2026.11.09-r1"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-LongLoop-Round1-2026.11.12.7",
+      "title": "LongLoop round 1 · SFT 746 → RL step 16",
+      "model": "open-athena/Snowball-LongLoop-Round1-2026.11.12.7",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "async RLOO-N",
+        "long-loop RL"
+      ],
+      "summary": "Selected RL step 16 from Exp1: a 746-update SFT from the shared Snowball base qk175-skew8 followed by asynchronous RLOO-N RL; five-step EMA validation selected step 16 after RL hit a GroupAdmissionStalledError at update 18. Micro210 scored 439/440 attempts with scored-attempt mean 0.4526 and benchmark-mean 0.5216 (heterogeneous partial credit, not pass@1).",
+      "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round1-2026.11.12.7",
+      "flops": "FLOPs unknown · SFT and RL totals not fully audited",
+      "notes": "Initialized from the shared Snowball base open-athena/snowball-67b-a2b-base-262k-qk175-skew8 at revision 058ecaf27b9e4f37219df221a51e7d490d58ec3d; run identity Round1-2026.11.12.7; SFT 746 updates → RL step 16. The SFT stage is not separately published; the node is the selected RL endpoint. Micro210 numbers are scored-attempt or equal-benchmark means, not fully sealed independent pass rates. Evidence: issue #11337 recipe ledger, logbook #49 and #11858 base statement.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Round1-2026.11.12.7",
+          "text": "Model card: selected RL step, selection rule and source commit"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11337",
+          "text": "Run-ready Snowball recipes and Micro210 evaluation ledger"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11858",
+          "text": "Long-loop Exp1–Exp4 base and recipe comparison; names qk175-skew8 base"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; selected RL endpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-11-12",
+        "basis": "Run identity run identity Round1-2026.11.12.7; SFT 746 updates → RL step 16",
+        "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round1-2026.11.12.7"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-LongLoop-Round2-2026.11.14.13",
+      "title": "LongLoop round 2 · SFT 204 → RL step 20",
+      "model": "open-athena/Snowball-LongLoop-Round2-2026.11.14.13",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "async RLOO-N",
+        "long-loop RL"
+      ],
+      "summary": "Selected RL step 20 from Exp2: SFT completed 204 optimizer updates (13.69B sampled positions) from the same Snowball base qk175-skew8, then RL selected step 20 by five-step EMA validation reward. Micro210 scored 437/440 attempts with scored-attempt mean 0.4048 and benchmark-mean 0.4829; Exp2 used plain Adam instead of round 1's MuonH and FP32 stored parameters. These are heterogeneous partial-credit means, not pass@1.",
+      "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round2-2026.11.14.13",
+      "flops": "FLOPs unknown · SFT and RL totals not fully audited",
+      "notes": "Initialized from the shared Snowball base open-athena/snowball-67b-a2b-base-262k-qk175-skew8 at revision 058ecaf27b9e4f37219df221a51e7d490d58ec3d; run identity Round2-2026.11.14.13; SFT 204 updates → RL step 20. The SFT stage is not separately published; the node is the selected RL endpoint. Micro210 numbers are scored-attempt or equal-benchmark means, not fully sealed independent pass rates. Evidence: issue #11337 recipe ledger, logbook #49 and #11858 base statement.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Round2-2026.11.14.13",
+          "text": "Model card: selected RL step, selection rule and source commit"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11337",
+          "text": "Run-ready Snowball recipes and Micro210 evaluation ledger"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11858",
+          "text": "Long-loop Exp1–Exp4 base and recipe comparison; names qk175-skew8 base"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; selected RL endpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-11-14",
+        "basis": "Run identity run identity Round2-2026.11.14.13; SFT 204 updates → RL step 20",
+        "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round2-2026.11.14.13"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-LongLoop-Round3-2026.11.17.55",
+      "title": "LongLoop round 3 · SFT 388 → RL step 20",
+      "model": "open-athena/Snowball-LongLoop-Round3-2026.11.17.55",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "async RLOO-N",
+        "long-loop RL"
+      ],
+      "summary": "Final native checkpoint after 388 SFT updates and 20 RL updates; not a validation-selected best checkpoint. The RL run reached its learning-budget stop and committed step 20 after a teardown failure followed by a separate successful export. Canonical Micro210: 41.07% equal-benchmark mean, 435 of 440 trials graded, five infrastructure failures absent (conservative 95% sampling-and-attrition interval 34.10–48.69%); TB2 included at 26/30 coverage. Uses the pinned Marin tool tokenizer; not a quality-parity claim.",
+      "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round3-2026.11.17.55",
+      "flops": "FLOPs unknown · SFT and RL totals not fully audited",
+      "notes": "Initialized from the shared Snowball base open-athena/snowball-67b-a2b-base-262k-qk175-skew8 at revision 058ecaf27b9e4f37219df221a51e7d490d58ec3d; run identity Round3-2026.11.17.55; 388 SFT updates, 20 RL updates. The SFT stage is not separately published; the node is the selected RL endpoint. Micro210 numbers are scored-attempt or equal-benchmark means, not fully sealed independent pass rates. Evidence: issue #11337 recipe ledger, logbook #49 and #11858 base statement.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Round3-2026.11.17.55",
+          "text": "Model card: selected RL step, selection rule and source commit"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11337",
+          "text": "Run-ready Snowball recipes and Micro210 evaluation ledger"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11858",
+          "text": "Long-loop Exp1–Exp4 base and recipe comparison; names qk175-skew8 base"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; selected RL endpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-11-17",
+        "basis": "Run identity run identity Round3-2026.11.17.55; 388 SFT updates, 20 RL updates",
+        "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round3-2026.11.17.55"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-LongLoop-Round4-2026.11.19.82",
+      "title": "LongLoop round 4 · SFT 360 → RL step 36",
+      "model": "open-athena/Snowball-LongLoop-Round4-2026.11.19.82",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "async RLOO-N",
+        "long-loop RL"
+      ],
+      "summary": "Best eligible validation-EMA checkpoint and final RL checkpoint at step 36 after SFT completed 360 updates (native final step 359). Validation coverage was 119/120 tasks with infrastructure-absent trials excluded; training source commit 1c62b892, export-only recovery cd125e22. Canonical Micro210 evaluation is pending on the card.",
+      "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round4-2026.11.19.82",
+      "flops": "FLOPs unknown · SFT and RL totals not fully audited",
+      "notes": "Initialized from the shared Snowball base open-athena/snowball-67b-a2b-base-262k-qk175-skew8 at revision 058ecaf27b9e4f37219df221a51e7d490d58ec3d; run identity Round4-2026.11.19.82; SFT 360 updates → RL step 36. The SFT stage is not separately published; the node is the selected RL endpoint. Micro210 numbers are scored-attempt or equal-benchmark means, not fully sealed independent pass rates. Evidence: issue #11337 recipe ledger, logbook #49 and #11858 base statement.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Round4-2026.11.19.82",
+          "text": "Model card: selected RL step, selection rule and source commit"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11337",
+          "text": "Run-ready Snowball recipes and Micro210 evaluation ledger"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11858",
+          "text": "Long-loop Exp1–Exp4 base and recipe comparison; names qk175-skew8 base"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; selected RL endpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-11-19",
+        "basis": "Run identity run identity Round4-2026.11.19.82; SFT 360 updates → RL step 36",
+        "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round4-2026.11.19.82"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-LongLoop-Round5-2026.11.23.140-step22",
+      "title": "LongLoop round 5 · SFT 528 → RL step 22",
+      "model": "open-athena/Snowball-LongLoop-Round5-2026.11.23.140-step22",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "async RLOO-N",
+        "long-loop RL"
+      ],
+      "summary": "Final SFT checkpoint 527 (528 completed updates) followed by selected RL step 22, where best-by-validation and final are the same checkpoint. Selection used highest eligible validation EMA (window5) with at least 180 of 200 holdout prompts scored; at step 22, 189 prompts were scored with raw reward 0.5648148148 and EMA 0.5393787708. Final SFT resumed runtime cf9db0ac38; RL training source 71d264379641. Follow-up evaluation is tracked in issue #11337.",
+      "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round5-2026.11.23.140-step22",
+      "flops": "FLOPs unknown · SFT and RL totals not fully audited",
+      "notes": "Initialized from the shared Snowball base open-athena/snowball-67b-a2b-base-262k-qk175-skew8 at revision 058ecaf27b9e4f37219df221a51e7d490d58ec3d; run identity Round5-2026.11.23.140; SFT 528 updates → RL step 22. The SFT stage is not separately published; the node is the selected RL endpoint. Micro210 numbers are scored-attempt or equal-benchmark means, not fully sealed independent pass rates. Evidence: issue #11337 recipe ledger, logbook #49 and #11858 base statement.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Round5-2026.11.23.140-step22",
+          "text": "Model card: selected RL step, selection rule and source commit"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11337",
+          "text": "Run-ready Snowball recipes and Micro210 evaluation ledger"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11858",
+          "text": "Long-loop Exp1–Exp4 base and recipe comparison; names qk175-skew8 base"
+        }
+      ],
+      "retained": [
+        {
+          "label": "Incomplete archive attempt (no model weights)",
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Round5-2026.11.23.140",
+          "note": "Metadata-only incomplete upload; the complete step-22 release is this node."
+        }
+      ],
+      "confidence": "documented",
+      "status": "public checkpoint; selected RL endpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-11-23",
+        "basis": "Run identity run identity Round5-2026.11.23.140; SFT 528 updates → RL step 22",
+        "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round5-2026.11.23.140-step22"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-LongLoop-Round6-2026.11.24.158",
+      "title": "LongLoop Exp6 · SFT 565 → RL step 20",
+      "model": "open-athena/Snowball-LongLoop-Round6-2026.11.24.158",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "async RLOO-N",
+        "long-loop RL"
+      ],
+      "summary": "Selected RL step 20 from Exp6 by five-step EMA validation reward, from SFT step 565 of the long-loop experiment. Scored evaluation attempts 423 of 434; unscored attempts were excluded from reward means. Source commit ad16b483. The card reports selected RL step 20; issue #11337 reports Exp6 RL step 20 as best by validation with Micro210 scored-attempt mean 0.4444 (at 423/434).",
+      "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round6-2026.11.24.158",
+      "flops": "FLOPs unknown · SFT and RL totals not fully audited",
+      "notes": "Initialized from the shared Snowball base open-athena/snowball-67b-a2b-base-262k-qk175-skew8 at revision 058ecaf27b9e4f37219df221a51e7d490d58ec3d; run identity 2026.11.24.158; Exp6 SFT 565 → RL step 20. The SFT stage is not separately published; the node is the selected RL endpoint. Micro210 numbers are scored-attempt or equal-benchmark means, not fully sealed independent pass rates. Evidence: issue #11337 recipe ledger, logbook #49 and #11858 base statement.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Round6-2026.11.24.158",
+          "text": "Model card: selected RL step, selection rule and source commit"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11337",
+          "text": "Run-ready Snowball recipes and Micro210 evaluation ledger"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11858",
+          "text": "Long-loop Exp1–Exp4 base and recipe comparison; names qk175-skew8 base"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; selected RL endpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-11-24",
+        "basis": "Run identity run identity 2026.11.24.158; Exp6 SFT 565 → RL step 20",
+        "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round6-2026.11.24.158"
+      }
+    },
+    {
+      "id": "open-athena/Snowball-LongLoop-Round6-2026.11.27.703",
+      "title": "LongLoop Exp7 · SFT 655 → RL step 22",
+      "model": "open-athena/Snowball-LongLoop-Round6-2026.11.27.703",
+      "parents": [
+        "lce-skew8"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "SFT",
+        "async RLOO-N",
+        "long-loop RL"
+      ],
+      "summary": "Selected RL step 22 (five-step EMA validation reward; source b155670a) for the Exp7 round, after SFT 655; the HF repository is named Round6 although the run is Exp7. Scored evaluation attempts 423 of 434. Terminal Micro210 pooled scored-attempt mean 0.3550 (423 scored; pass@1 102/198 = 0.515), below Exp6 RL20's 0.4269 by -0.072; the Exp7 SFT655 baseline scored 0.3756.",
+      "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round6-2026.11.27.703",
+      "flops": "FLOPs unknown · SFT and RL totals not fully audited",
+      "notes": "Initialized from the shared Snowball base open-athena/snowball-67b-a2b-base-262k-qk175-skew8 at revision 058ecaf27b9e4f37219df221a51e7d490d58ec3d; run identity 2026.11.27.703; Exp7 SFT 655 → RL step 22. The SFT stage is not separately published; the node is the selected RL endpoint. Micro210 numbers are scored-attempt or equal-benchmark means, not fully sealed independent pass rates. Evidence: issue #11337 recipe ledger, logbook #49 and #11858 base statement.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/Snowball-LongLoop-Round6-2026.11.27.703",
+          "text": "Model card: selected RL step, selection rule and source commit"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11337",
+          "text": "Run-ready Snowball recipes and Micro210 evaluation ledger"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/11858",
+          "text": "Long-loop Exp1–Exp4 base and recipe comparison; names qk175-skew8 base"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; selected RL endpoint",
+      "stage": "RL",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-11-27",
+        "basis": "Run identity run identity 2026.11.27.703; Exp7 SFT 655 → RL step 22",
+        "source": "https://huggingface.co/open-athena/Snowball-LongLoop-Round6-2026.11.27.703"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-a",
+      "title": "M1-a · rewind at 0.15",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "linear rewind",
+        "0.15 October 5 delta"
+      ],
+      "summary": "Linear rewind θ_v0.2 + 0.15·(θ_10-05 − θ_v0.2) from logbook #191, holding the 78 attention gate/GatedNorm tensors at v0.2. Four-family screen: GenomeQA 29.95% (Δ −3.23 pp vs v0.2 control), GPQA-Diamond 70.88% (−0.67), SWE-Bench Multilingual 33.00% (−2.00), DS-1000 42.00% (+4.00). No knowledge win; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 62.7692% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-b",
+      "title": "M1-b · rewind at 0.30",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "linear rewind",
+        "0.30 October 5 delta"
+      ],
+      "summary": "Linear rewind θ_v0.2 + 0.30·(θ_10-05 − θ_v0.2), holding the 78 attention gate/GatedNorm tensors at v0.2. Four-family screen: GenomeQA 31.18% (Δ −2.00 pp), GPQA-Diamond 72.39% (+0.84), SWE-Bench Multilingual 29.00% (−6.00), DS-1000 46.00% (+8.00 [+1.50, +14.50]). No knowledge win; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 74.4026% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-c",
+      "title": "M1-c · inverse Arm A at 0.25",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "inverse Arm A merge",
+        "scale 0.25"
+      ],
+      "summary": "Inverse Arm A merge θ_v0.2 − 0.25·(θ_ArmA − θ_10-05), holding the 78 attention gate/GatedNorm tensors at v0.2. Four-family screen: GenomeQA 31.95% (Δ −1.23 pp), GPQA-Diamond 73.06% (+1.52), SWE-Bench Multilingual 33.00% (−2.00), DS-1000 46.50% (+8.50 [+1.50, +15.00]). No knowledge win; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 70.8103% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-e",
+      "title": "M1-e · DARE-linear inverse Arm A",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "DARE-linear",
+        "inverse Arm A"
+      ],
+      "summary": "DARE-linear inverse Arm A sparse merge (78 routed-expert projection banks only), 5,115 changed rows with realized post-mask scale 2.50. Four-family screen: GenomeQA 33.78% (Δ +0.60 pp), GPQA-Diamond 69.53% (−2.02), SWE-Bench Multilingual 32.00% (−3.00), DS-1000 36.50% (−1.50). No knowledge win; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 4.2793% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-f",
+      "title": "M1-f · routing top 24 · 1.0 / 1.5",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "routing-ranked merge",
+        "top 24 experts/layer"
+      ],
+      "summary": "Routing-ranked inverse Arm A mask on the top 24 experts per layer by prefill routing frequency on 200 held-out GenomeQA and 200 GPQA-style science prompts (excluding scored items); inverse Arm A at 1.0 and salient multiplier 1.5. Four-family screen: GenomeQA 28.90% (Δ −4.28 pp), GPQA-Diamond 71.89% (+0.34), SWE-Bench Multilingual 30.00% (−5.00), DS-1000 39.00% (+1.00). No knowledge win; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 7.8374% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-g",
+      "title": "M1-g · routing top 24 · 1.5 / 2.0",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "routing-ranked merge",
+        "top 24 experts/layer"
+      ],
+      "summary": "Routing-ranked inverse Arm A mask on the top 24 experts per layer, inverse Arm A at 1.5 and salient multiplier 2.0. Four-family screen: GenomeQA 36.15% (Δ +2.97 pp [+0.97, +4.97]) but GPQA-Diamond 47.47% (−24.07), SWE-Bench Multilingual 24.00% (−11.00) and DS-1000 16.50% (−21.50). Strong negative result; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 7.8374% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-ties",
+      "title": "M1-ties · two-delta DARE-TIES · 0.10",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "two-delta DARE-TIES",
+        "scale 0.10"
+      ],
+      "summary": "Two-delta DARE-TIES with donors −δ_A and δ_R against the v0.2 anchor, keep/trim densities 0.20 and global scale 0.10 (realized post-mask scale 0.50 on 5,115 changed expert projection rows). Four-family screen: GenomeQA 33.37% (Δ +0.18 pp), GPQA-Diamond 71.55% (+0.00), SWE-Bench Multilingual 34.00% (−1.00), DS-1000 43.50% (+5.50). No knowledge win; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 7.2652% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-adaptive-100",
+      "title": "M1-adaptive-100 · campaign-4 adaptive ×0.50",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "adaptive row merge",
+        "multiplier 0.50"
+      ],
+      "summary": "Follow-up knowledge merge reusing the published Campaign 4 top-28-per-task row support with half multipliers. Four-family screen: GenomeQA 33.13% (Δ −0.05 pp), GPQA-Diamond 69.53% (−2.02), SWE-Bench Multilingual 17.00% (−18.00), DS-1000 26.50% (−11.50). Negative result; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 23.1541% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-adaptive-125",
+      "title": "M1-adaptive-125 · campaign-4 adaptive ×0.625",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "adaptive row merge",
+        "multiplier 0.625"
+      ],
+      "summary": "Follow-up knowledge merge reusing the Campaign 4 top-28-per-task row support with five-eighths multipliers. Four-family screen: GenomeQA 32.27% (Δ −0.92 pp), GPQA-Diamond 71.04% (−0.51), SWE-Bench Multilingual 0.00% (−35.00), DS-1000 0.00% (−38.00). Negative result; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 23.1541% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-adaptive-08",
+      "title": "M1-adaptive-08 · campaign-4 adaptive exact",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "adaptive row merge",
+        "exact row coefficients"
+      ],
+      "summary": "Follow-up knowledge merge retaining the exact published Campaign 4 top-28-per-task row coefficients. Four-family screen: GenomeQA 37.13% (Δ +3.95 pp [+1.96, +5.97]) but GPQA-Diamond 46.63% (−24.92), SWE-Bench Multilingual 0.00% (−35.00), DS-1000 0.00% (−38.00). Strong negative result; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 23.1541% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-m1-serial-iso",
+      "title": "M1-serial-iso · serial DARE-TIES + ISO",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.10.05",
+        "open-athena/Marin-Snowball-67B-A2B-v0.2-SFT"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "serial DARE-TIES + ISO",
+        "9.5% support cap"
+      ],
+      "summary": "Follow-up knowledge merge using the Campaign 3 DARE-TIES first stage, Campaign 4 0.50 ISO mode keep and 9.5% support cap on a BF16 recipient-relative donor. Four-family screen: GenomeQA 32.10% (Δ −1.08 pp), GPQA-Diamond 71.38% (−0.17), SWE-Bench Multilingual 32.00% (−3.00), DS-1000 40.00% (+2.00). No knowledge win; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 9.1627% of indexed scalar positions. This merge candidate is recorded in logbook #191 results and has no public Hugging Face model repository; checkpoint storage and retention are tracked in the logbook #191 artifact manifest. The released v0.25 (M1-d) is the only knowledge-merge candidate published on Hugging Face.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: knowledge-merge and Lean transfer tables, changed fractions and paired intervals"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-025",
+      "title": "Lean -025 · Arm 3 delta at 0.25",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Lean task vector (Arm 3 step-785 minus its 09-21 SFT start) added at scale 0.25 to v0.2. miniF2F compiler 61.22% avg8 (Δ +14.81 pp [+11.42, +18.24]) and one-reply 30.12% (+2.00 [+0.31, +3.79]); retention GenomeQA 32.63% (−0.55), GPQA-Diamond 70.71% (−0.84), SWE-Bench Multilingual 32.00% (−3.00), DS-1000 39.00% (+1.00). Partial ProofNet screen 27.91% [22.59, 33.56]. Largest compiler gain among variants with no resolved retention loss, but not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 17.3322% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-050",
+      "title": "Lean -050 · Arm 3 delta at 0.50",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Lean task vector at scale 0.50. miniF2F compiler 67.42% (Δ +21.00 pp [+17.16, +24.95]) and one-reply 34.38% (+6.25 [+4.20, +8.40]); GenomeQA 29.10% (−4.08), GPQA-Diamond 71.21% (−0.34), SWE-Bench Multilingual 37.00% (+2.00), DS-1000 35.00% (−3.00). Partial ProofNet screen 31.36% [26.32, 36.50]. Not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 18.5825% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-100",
+      "title": "Lean -100 · Arm 3 delta at 1.00",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Lean task vector at full scale 1.00. Largest compiler gain overall: miniF2F compiler 73.41% (Δ +27.00 pp [+22.75, +31.40]) and one-reply 34.58% (+6.45 [+4.25, +8.66]), but lost 25.42 pp on GPQA-Diamond (46.13%), 7.77 pp on GenomeQA (25.42%), SWE-Bench Multilingual 28.00% and DS-1000 32.00%. Partial ProofNet 42.73% [37.65, 47.89]. Negative retention result; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 19.3432% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-ties",
+      "title": "Lean TIES · Arm 3 delta",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Two-delta DARE-TIES Lean task-vector merge. miniF2F compiler 45.95% (Δ −0.46 pp) and one-reply 28.43% (+0.31); GenomeQA 33.27% (+0.08), GPQA-Diamond 71.72% (+0.17), SWE-Bench Multilingual 33.00% (−2.00), DS-1000 40.00% (+2.00). Partial ProofNet 19.09% [14.10, 24.35] (precedes the TIES skip under the miniF2F eligibility rule). Neutral result; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 0.9363% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-routed",
+      "title": "Lean routed · top 24 experts/layer",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Routing-ranked Lean task-vector mask on the top 24 experts per layer (pinned Goedel training prefixes, known eval overlap excluded). miniF2F compiler 56.25% (Δ +9.84 pp [+7.33, +12.45]) and one-reply 31.15% (+3.02 [+1.08, +5.07]); GenomeQA 32.53% (−0.65), GPQA-Diamond 71.38% (−0.17), SWE-Bench Multilingual 31.00% (−4.00), DS-1000 45.00% (+7.00). Partial ProofNet 28.84% [23.24, 34.79]. Not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 1.7003% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-adaptive-100",
+      "title": "Lean adaptive-100 · campaign-4 ×0.50",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Campaign 4 top-28-per-task adaptive support with half multipliers on the Lean task vector. miniF2F compiler 55.07% (Δ +8.66 pp) and one-reply 33.66% (+5.53); GenomeQA 33.07% (−0.12), GPQA-Diamond 70.37% (−1.18), SWE-Bench Multilingual 39.00% (+4.00), DS-1000 38.00% (+0.00). Partial ProofNet 29.53%. Not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 5.1489% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-adaptive-125",
+      "title": "Lean adaptive-125 · campaign-4 ×0.625",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Campaign 4 top-28-per-task adaptive support with five-eighths multipliers on the Lean task vector. miniF2F compiler 57.22% (Δ +10.81 pp) and one-reply 35.09% (+6.97); GenomeQA 31.80% (−1.38), GPQA-Diamond 70.03% (−1.52), SWE-Bench Multilingual 27.00% (−8.00), DS-1000 32.00% (−6.00). Partial ProofNet 32.43%. Largest one-reply gain among retention-safe variants; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 5.1630% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-adaptive-08",
+      "title": "Lean adaptive-08 · campaign-4 exact",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Campaign 4 top-28-per-task adaptive support with exact published row coefficients on the Lean task vector. miniF2F compiler 63.47% (Δ +17.06 pp) and one-reply 35.19% (+7.07); GenomeQA 32.95% (−0.23), GPQA-Diamond 72.39% (+0.84), SWE-Bench Multilingual 27.00% (−8.00), DS-1000 28.50% (−9.50 [-16.00, -3.00]). Partial ProofNet 31.93%. Not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 5.2178% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "snowball-v02-merge-lean-serial-iso",
+      "title": "Lean serial ISO · DARE-TIES + ISO",
+      "model": null,
+      "parents": [
+        "open-athena/Marin-Snowball-67B-A2B-v0.2",
+        "open-athena/Grug-67B-A2B-Lean-Snowball-Arm3-Both-step785",
+        "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Lean task-vector merge",
+        "v0.2 + Arm 3 delta"
+      ],
+      "summary": "Serial Lean merge using the Campaign 3 DARE-TIES first stage, 0.50 ISO mode keep and 9.5% support cap with a BF16 recipient-relative donor. miniF2F compiler 46.93% (Δ +0.51 pp) and one-reply 29.30% (+1.18); GenomeQA 32.78% (−0.40), GPQA-Diamond 70.20% (−1.35), SWE-Bench Multilingual 37.00% (+2.00), DS-1000 44.50% (+6.50). Partial ProofNet 19.96% [14.40, 25.71]. Neutral result; not released.",
+      "source": "https://github.com/marin-community/marin-logbooks/issues/191",
+      "flops": "FLOPs unknown · no training compute (weight construction)",
+      "notes": "Changed fraction 6.6651% of indexed scalar positions. Lean task vector is Arm 3 step 785 at 32372570 minus the exact 09-21 SFT start at fe666478. This candidate has no public Hugging Face model repository; storage and retention are tracked in the logbook #191 artifact manifest. miniF2F is the primary Lean result; ProofNet screen is partial.",
+      "evidence": [
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/191",
+          "text": "Snowball v0.2 knowledge and Lean task-vector merging experimental record"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/blob/codex/191-snowball-v02-weight-merging/logbooks/191-snowball-v02-weight-merging/results.md",
+          "text": "RESULTS.md: Lean transfer table, changed fractions, miniF2F/ProofNet screens and retention results"
+        },
+        {
+          "url": "https://github.com/marin-community/marin-logbooks/issues/152",
+          "text": "Lean on Snowball SFT campaign and Arm 3 endpoint"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "research merge candidate; not released",
+      "stage": "Merge",
+      "lane": "10T",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-12-26",
+        "basis": "Logbook #191 merge campaign (2026-12-26)",
+        "source": "https://github.com/marin-community/marin-logbooks/issues/191"
+      }
+    },
+    {
+      "id": "open-athena/snowball-intermediate",
+      "title": "Snowball 67B-A2B intermediate pretraining checkpoints",
+      "model": "open-athena/snowball-intermediate",
+      "parents": [
+        "pretrain"
+      ],
+      "org": "open-athena",
+      "algorithms": [
+        "Causal LM",
+        "MuonH",
+        "intermediate pretraining export"
+      ],
+      "summary": "Public repository of Snowball 67B-A2B intermediate pretraining checkpoints from the main 10T-token run. Main holds the step-39,000 BF16 export (config max_position_embeddings 8,192, qk_mult 1.3); branches on the same repo hold step-3,000, step-9,000 and step-18,000. Issue #13741 requests additional retained pretraining and cooldown exports including step-141,000 and step-156,000; those branches are not present in the current repository.",
+      "source": "https://huggingface.co/open-athena/snowball-intermediate",
+      "flops": "FLOPs unknown · intermediate pretraining export; exact token accounting not stated",
+      "notes": "Initial upload commit 2026-09-03 exported gs://marin-us-central2/grug/moe_67b_a2b_d2560_ep1_rep8_bs8192_seq8192_sw2k_v4_2048_muon_resume15k_v2_10T-9fcc1f/exports/step-39000/hf-bf16; later commits added the responsible-use statement, generation_config.json and OpenMDW 1.1 LICENSE/model card without changing weights. Branches: step-3000, step-9000, step-18000, step-39000, main.",
+      "evidence": [
+        {
+          "url": "https://huggingface.co/open-athena/snowball-intermediate",
+          "text": "Intermediate pretraining checkpoint repository card and branch structure"
+        },
+        {
+          "url": "https://github.com/marin-community/marin/issues/13741",
+          "text": "Request to publish step-156,000 and other retained pretraining/cooldown checkpoints"
+        }
+      ],
+      "retained": [],
+      "confidence": "documented",
+      "status": "public checkpoint; intermediate pretraining export",
+      "stage": "Base",
+      "lane": "shared",
+      "edge_kind": "initialization",
+      "timeline": {
+        "date": "2026-09-03",
+        "basis": "Hub repository initial upload of the step-39,000 export",
+        "source": "https://huggingface.co/open-athena/snowball-intermediate"
+      },
+      "short": "Snowball intermediate · step 39k"
     }
   ],
   "unplaced": [],
-  "snapshot": "2026-11-04",
+  "snapshot": "2027-01-01",
   "methodology": "Source-estimated analytic FLOPs or explicitly scoped 6ND parameter proxies; unknown RL totals remain unknown."
 }

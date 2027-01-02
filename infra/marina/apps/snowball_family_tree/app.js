@@ -7,6 +7,24 @@
 const DATA = JSON.parse(document.getElementById("graph-data").textContent),
   nodes = DATA.nodes,
   byId = new Map(nodes.map((n) => [n.id, n]));
+const SNAPSHOT_MONTHS = [
+  "JAN",
+  "FEB",
+  "MAR",
+  "APR",
+  "MAY",
+  "JUN",
+  "JUL",
+  "AUG",
+  "SEP",
+  "OCT",
+  "NOV",
+  "DEC",
+];
+const [snapshotYear, snapshotMonth, snapshotDay] = DATA.snapshot.split("-");
+document.querySelector(".stamp").textContent =
+  `RESEARCH SNAPSHOT · ${snapshotDay} ${SNAPSHOT_MONTHS[Number(snapshotMonth) - 1]} ${snapshotYear}`;
+document.getElementById("graph-updated").textContent = DATA.snapshot;
 const $ = (s) => document.querySelector(s),
   esc = (s) =>
     String(s ?? "").replace(

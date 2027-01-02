@@ -1,9 +1,9 @@
 # Snowball model family tree
 
 [Open the Snowball model family tree](https://public.applets.marina.oa.dev/a/d3b5517a-c119-4fd9-999d-362183422bf3/)
-to explore 144 model and run nodes across the 2.7T, 5.7T and 10T cooldown families
+to explore 206 model and run nodes across the 2.7T, 5.7T and 10T cooldown families
 without signing in. This is a curated snapshot of the evidence available on
-November 4, 2026. The stable URL opens the current app revision.
+January 1, 2027. The stable URL opens the current app revision.
 
 The lineage map opens with the whole tree visible and its shared pretrain centered.
 Click a node to expand its summary, algorithms, compute estimate and evidence.
@@ -67,6 +67,17 @@ of v0.1's own answers: the lead candidate A13, the A8a recipe it builds on, the
 fallback A3, and the merge M25 (0.75 A3 + 0.25 A8a), which has an arrow from each
 of its two parents. Each node pins its Hugging Face weight revision; these are
 research checkpoints, not releases.
+
+The January 1, 2027 update adds the v0.1/v0.2/v0.25 release lineage and MLX
+builds, the Packed Snowball Arm A SFT, Dr. Doom FTPO and RLVR checkpoints, the
+logbook #191 merge candidates, the Chat-Aligned Base and identity candidates,
+the Lean Snowball and SFTScale134 SFT branches, the Datakit SFT reproduction
+checkpoints, the LongLoop rounds, the LCE r4 checkpoint and the intermediate
+pretraining repository. The v0.1, v0.2, v0.25, `v0.2-SFT` and 10-05 SFT nodes
+carry their December-policy (`marin-2026-12-10`) 23-benchmark scores from
+logbooks #222 and the December-policy applet. v0, v0.1 and the v0.2 anchor are
+identical-weight release aliases recorded in retained entries; unpublished
+checkpoints remain run nodes without public model links.
 
 ## Maintain the app
 
