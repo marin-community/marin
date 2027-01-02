@@ -161,6 +161,7 @@ class SourceOrigin(StrEnum):
     CHILLED = "ChilleD"
     CODEPARROT = "CodeParrot"
     ELEUTHERAI = "EleutherAI"
+    ETH_ALGOPT = "eth-algopt"
     EVALCHEMY = "Evalchemy"
     FACET_TERMINAL = "FACET-Terminal"
     FWEINDEL = "FWeindel"

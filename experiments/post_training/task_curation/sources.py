@@ -102,6 +102,7 @@ from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal impo
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
 from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc_ordinality
+from experiments.post_training.task_curation.datasets.lean import auxspec as lean_auxspec
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
@@ -193,6 +194,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *physical_engineerings_last_exam.sources(),
         *lean_numina.sources(),
         *lean_goedel_prover_v3.sources(),
+        *lean_auxspec.sources(),
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),

@@ -60,6 +60,8 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 HERE = Path(__file__).resolve().parent
+LEAN_BUILD_PATH = "Lean kernel replay"
+LEAN_PROOF_FAMILY = "math-proof"
 LEAN_GRADE = grade_script(HERE / "lean_grade.py")
 LEAN_SCORER_TIMEOUT = DEADLINE_SECONDS + 30.0
 """Above the grade script's own deadline, which covers all its steps."""
@@ -266,8 +268,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 origin=SourceOrigin.MARCUSM117,
                 upstream_dataset="ProofNet-Verified",
                 upstream_name="ProofNet-Verified",
-                build_path="Lean kernel replay",
-                family="math-proof",
+                build_path=LEAN_BUILD_PATH,
+                family=LEAN_PROOF_FAMILY,
                 tags=("eval", "lean", "theorem-proving", "single-turn", "benchmark", "license:apache-2.0"),
                 notes="Audited ProofNet statements for Lean and Mathlib v4.34; proofs are not public.",
             ),
