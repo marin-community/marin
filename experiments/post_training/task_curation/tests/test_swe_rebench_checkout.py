@@ -11,15 +11,20 @@ import shlex
 import subprocess
 import tomllib
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from marin.execution.lazy import run
 from pydantic import ValidationError
+from taskcompendium.models import AgentMachine, ScriptGrader, TaskSpec
+from taskcompendium.pipeline.source_processing import SourceProcessingMode
 from taskcompendium.runtime import shared_pytest, shared_source
 
+from experiments.post_training.task_curation.campaign import CampaignRuntime
+from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
     checkout,
     grader_repair,
@@ -29,13 +34,25 @@ from experiments.post_training.task_curation.datasets.swe_rebench_v2 import (
     repair_release,
     sealed,
 )
+from experiments.post_training.task_curation.tests.swe_rebench_fixtures import (
+    BASE,
+    PROJECT_NAME,
+    PROJECT_URL,
+    legacy_setup_command,
+)
 
-BASE_COMMIT = "c75c744ad55327777ab60d4eb2f44abeea91207a"
-PROJECT_URL = "https://github.com/vaskoz/dailycodingproblem-go"
 # The fixture's native test command, which leaves a marker when the grader warm-up runs it.
 WARMUP_MARKER_COMMAND = '[ -z "${WARMUP_MARKER:-}" ] || touch "$WARMUP_MARKER"'
-# setpriv needs root; the stub drops its options and runs the command as the current user.
-SETPRIV_STUB = 'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\nexport -f setpriv\n'
+# Simulate the grader user and deadline in the fixture shell. The workspace copy still runs the
+# real test command, while user-level cleanup stays inside the fixture directory.
+GRADER_COMMAND_STUBS = (
+    'setpriv() { while [ "${1#--}" != "$1" ]; do shift; done; "$@"; }\n'
+    'timeout() { shift 3; "$@"; }\n'
+    "chown() { :; }\n"
+    "pkill() { :; }\n"
+    "find() { :; }\n"
+    "export -f setpriv timeout\n"
+)
 IMAGE = "cr.hf.co/open-athena/swe-rebench-go@sha256:" + "1" * 64
 
 
@@ -53,16 +70,6 @@ class UpstreamFixture:
 
 def _git(*args: str, cwd: Path) -> str:
     return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
-
-
-def _legacy_setup_command(base: str, url: str = PROJECT_URL) -> str:
-    original = (
-        f"cd / && rm -rf /testbed && mkdir -p /testbed\n"
-        f"git clone -o origin {url} /testbed\n"
-        f"chmod -R 777 /testbed\ncd /testbed\n"
-        f"git reset --hard {base}\ngit remote remove origin"
-    )
-    return shlex.join(["bash", "-c", "set -eu\n" + original + '\ncontrol_python=""\nprintf \'%s\' "done"'])
 
 
 def _source_input(test_command: str, test_env: str = "") -> str:
@@ -92,7 +99,7 @@ def _pinned_source_input(controller: bytes, shared: bytes) -> str:
 
 
 def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
-    setup = _legacy_setup_command(base) if setup_command is None else setup_command
+    setup = legacy_setup_command(base) if setup_command is None else setup_command
     manifest = (
         'version = "1.0"\n\n'
         '[agent]\ntimeout_sec = 3000.0\nuser = "10001"\n\n'
@@ -145,7 +152,8 @@ def _archived_task(base: str, *, setup_command: str | None = None) -> dict:
 
 def _controller_task(base: str, controller: bytes, shared: bytes) -> dict:
     """An archived task whose package ships a shared-source controller and pins both hashes."""
-    task = _archived_task(base)
+    repaired = repair_release.repaired_row(_release_row(_archived_task(base)))
+    task = json.loads(repaired["task_spec"])
     verifier = task["resources"]["verifier"]
     for name, content in ((grader_repair.CONTROLLER, controller), (grader_repair.SHARED_CONTROLLER, shared)):
         verifier.append(
@@ -290,15 +298,15 @@ def test_repaired_setup_blocks_reference_fix_and_preserves_base_ancestry(tmp_pat
     assert _git("diff", "--name-only", cwd=repaired_checkout) == "README.md"
 
 
-def test_sealed_task_lowers_legacy_wrapper_to_non_leaking_checkout(tmp_path, upstream_fixture: UpstreamFixture):
-    legacy_wrapper = _archived_task(upstream_fixture.base)
-    lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
-    (checkout_cmd,) = (cmd for cmd in lowered.task.environment_requirements.setup_commands if "git fetch" in cmd)
+def test_lowered_base_only_wrapper_preserves_checkout_and_warms_grader(tmp_path, upstream_fixture: UpstreamFixture):
+    row = repair_release.repaired_row(_release_row(_archived_task(upstream_fixture.base)))
+    lowered = sealed.sealed_task(row["task_spec"]).task
+    (checkout_cmd,) = (cmd for cmd in lowered.environment_requirements.setup_commands if "git fetch" in cmd)
 
     repaired_checkout = tmp_path / "lowered-checkout"
     marker = tmp_path / "warmup-ran"
     subprocess.run(
-        ["bash", "-c", SETPRIV_STUB + checkout_cmd.replace("/testbed", '"$CHECKOUT"')],
+        ["bash", "-c", GRADER_COMMAND_STUBS + checkout_cmd.replace("/testbed", '"$CHECKOUT"')],
         env={**upstream_fixture.env_base, "CHECKOUT": str(repaired_checkout), "WARMUP_MARKER": str(marker)},
         check=True,
     )
@@ -310,19 +318,65 @@ def test_sealed_task_lowers_legacy_wrapper_to_non_leaking_checkout(tmp_path, ups
         assert subprocess.run(["git", "cat-file", "-e", obj], cwd=repaired_checkout).returncode != 0
 
 
-def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
-    legacy_wrapper = _archived_task(BASE_COMMIT)
-    lowered = sealed.sealed_task(json.dumps(legacy_wrapper))
-    repaired_row = repair_release.repaired_row(_release_row(legacy_wrapper))
-    lowered_again = sealed.sealed_task(repaired_row["task_spec"])
-    checkout_change, warmup = lowered.changes
-    assert checkout_change.replacement == warmup.original
-    assert warmup.replacement == lowered.task.environment_requirements.setup_commands[-1]
-    assert lowered_again.changes == (warmup,)
-    assert (
-        lowered_again.task.environment_requirements.setup_commands
-        == lowered.task.environment_requirements.setup_commands
+def test_sealed_task_rejects_a_wrapper_built_before_the_repair():
+    legacy_wrapper = _archived_task(BASE)
+    with pytest.raises(ValueError, match="still contains a git clone targeting /testbed"):
+        sealed.sealed_task(json.dumps(legacy_wrapper))
+
+
+def test_sealed_task_records_only_the_grader_warmup_change():
+    repaired_row = repair_release.repaired_row(_release_row(_archived_task(BASE)))
+    item = sealed.sealed_task(repaired_row["task_spec"])
+    released = json.loads(repaired_row["task_spec"])["environment_requirements"]["setup_commands"][0]
+    (warmup,) = item.changes
+    assert warmup.original == released
+    assert warmup.replacement == item.task.environment_requirements.setup_commands[-1]
+    assert checkout.base_only_repository(warmup.replacement) == PROJECT_NAME
+
+
+def test_december_release_exports_only_base_only_tasks_outside_eval_repositories(tmp_path, monkeypatch):
+    base = "a" * 40
+    kept = repair_release.repaired_row(_release_row(_archived_task(base)))
+    eval_wrapper = _archived_task(base, setup_command=legacy_setup_command(base, "https://github.com/Django/django"))
+    held_out = repair_release.repaired_row(_release_row({**eval_wrapper, "id": "eval-overlap"}))
+    published = tmp_path / "tasks.parquet"
+    pq.write_table(pa.Table.from_pylist([kept, held_out]), published)
+    (declared,) = sealed.sources()
+    config = replace(declared.config, expected_rows=2)
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.prebuilt.hf_hub_download", lambda **_kwargs: str(published)
     )
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+
+    source = replace(declared, config=config)
+    options = PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())
+    artifact = run(sealed.import_sealed_release(source, options))[0]
+    manifest = json.loads(Path(artifact.result.evidence["manifest"]).read_text())
+    assert (manifest["input_rows"], manifest["converted_rows"], manifest["admitted_rows"]) == (2, 1, 1)
+    assert manifest["rejections"] == {"eval_repo_overlap": 1}
+    (normalized_path,) = (Path(artifact.result.outputs["normalize"])).glob("*.parquet")
+    normalized = pq.read_table(normalized_path).to_pylist()
+    assert normalized[1]["task_json"] is None
+    assert normalized[1]["normalization_reason"] == "eval_repo_overlap"
+    assert "swe-bench-verified" in normalized[1]["normalization_detail"]
+    assert normalized[0]["normalization_changes"]
+    (final_path,) = (Path(artifact.result.outputs["final"])).glob("*.parquet")
+    (admitted,) = pq.read_table(final_path).to_pylist()
+    task = TaskSpec.model_validate_json(admitted["task_json"])
+    assert task.id == json.loads(kept["task_spec"])["id"]
+    assert isinstance(task.grader, ScriptGrader)
+    assert (task.grader.placement, task.grader.argv) == (AgentMachine(), ("bash", "/tests/test.sh"))
+    assert checkout.base_only_repository(task.environment_requirements.setup_commands[-1]) == PROJECT_NAME
+
+
+def test_december_release_rejects_a_wrapper_with_a_different_archived_checkout():
+    wrapper = _archived_task("a" * 40)
+    wrapper["environment_requirements"]["setup_commands"] = [
+        checkout.repaired_bash_setup(legacy_setup_command("a" * 40))
+    ]
+    with pytest.raises(ValueError, match="Archived setup differs"):
+        sealed.sealed_task(json.dumps(wrapper))
 
 
 @pytest.mark.parametrize(
@@ -330,7 +384,7 @@ def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
     [
         (
             shlex.join(["bash", "-c", f"git clone {PROJECT_URL} /testbed"]),
-            "Unrecognized git clone",
+            "still contains a git clone targeting /testbed",
         ),
         (
             "bash -c 'unterminated",
@@ -341,7 +395,8 @@ def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
                 [
                     "bash",
                     "-c",
-                    shlex.split(_legacy_setup_command(BASE_COMMIT))[2] + f"\ngit clone {PROJECT_URL} /tmp/extra",
+                    shlex.split(checkout.repaired_bash_setup(legacy_setup_command(BASE)))[2]
+                    + f"\ngit clone {PROJECT_URL} /tmp/extra",
                 ]
             ),
             "still contains a git clone",
@@ -350,18 +405,19 @@ def test_sealed_task_lowers_already_repaired_wrapper_idempotently():
     ids=["unrecognized-testbed-clone", "malformed-shell-quoting", "secondary-target-repo-clone"],
 )
 def test_sealed_task_fails_closed_on_unsafe_setup(setup_command: str, error_match: str):
-    wrapper = _archived_task(BASE_COMMIT, setup_command=setup_command)
+    wrapper = _archived_task(BASE, setup_command=setup_command)
     with pytest.raises(ValueError, match=error_match):
         sealed.sealed_task(json.dumps(wrapper))
 
 
 def test_repaired_bash_setup_preserves_unrelated_fixture_clone():
-    args = shlex.split(_legacy_setup_command(BASE_COMMIT))
+    base = BASE
+    args = shlex.split(legacy_setup_command(base))
     args[2] += "\n( git clone https://github.com/w3c/qt3tests.git test/assets/qt3tests ) || true"
     repaired_with_dep = checkout.repaired_bash_setup(shlex.join(args))
     assert "w3c/qt3tests.git" in repaired_with_dep
     assert (
-        f"git fetch --no-write-fetch-head --no-recurse-submodules {PROJECT_URL} {BASE_COMMIT}:refs/heads/base"
+        f"git fetch --no-write-fetch-head --no-recurse-submodules {PROJECT_URL} {BASE}:refs/heads/base"
         in repaired_with_dep
     )
 
@@ -377,7 +433,7 @@ def test_grader_warmup_runs_the_test_command_as_the_grader_in_a_workspace_copy(t
     )
     source_input = base64.b64decode(_source_input(test_command, "export TEST_ENV='a b'\n"))
     monkeypatch.setattr(grader_warmup, "TESTBED", str(workspace))
-    script = SETPRIV_STUB + grader_warmup.warmup_script(grader_warmup.native_grader_test(source_input))
+    script = GRADER_COMMAND_STUBS + grader_warmup.warmup_script(grader_warmup.native_grader_test(source_input))
 
     cargo_home = tmp_path / "cargo"
     cargo_home.mkdir()
@@ -446,7 +502,7 @@ def test_grader_repair_leaves_a_package_without_a_controller_alone(tmp_path):
 def test_sealed_task_embeds_the_maintained_grader_and_grades_offline():
     published = b"# published controller\n"
     published_shared = b"# published shared controller\n"
-    item = sealed.sealed_task(json.dumps(_controller_task(BASE_COMMIT, published, published_shared)))
+    item = sealed.sealed_task(json.dumps(_controller_task(BASE, published, published_shared)))
     installed = Path(shared_source.__file__).read_bytes()
     installed_shared = Path(shared_pytest.__file__).read_bytes()
 
@@ -474,7 +530,7 @@ def test_sealed_task_embeds_the_maintained_grader_and_grades_offline():
 
 @pytest.mark.parametrize("variant", list(offline_oracle_wave.Variant))
 def test_offline_wave_uses_the_pinned_image_and_preserves_the_network_policy(variant):
-    wrapper = _controller_task(BASE_COMMIT, b"# old\n", b"# shared\n")
+    wrapper = _controller_task(BASE, b"# old\n", b"# shared\n")
     task = offline_oracle_wave.wave_task(json.dumps(wrapper), variant)
     environment = task.environment_requirements
     assert environment.docker_build is None
@@ -517,7 +573,7 @@ def test_offline_oracle_wave_report_attributes_failures(tmp_path):
 
 def test_rebuild_release_embeds_the_maintained_grader_and_drops_offline_failures(tmp_path):
     source = tmp_path / "tasks.parquet"
-    passing = _controller_task(BASE_COMMIT, b"# old\n", b"# shared\n")
+    passing = _controller_task(BASE, b"# old\n", b"# shared\n")
     failing = {**passing, "id": "fixture-offline-failure"}
     rows = [_release_row(passing), _release_row(failing)]
     pq.write_table(pa.Table.from_pylist(rows), source)
@@ -545,7 +601,7 @@ def test_rebuild_release_embeds_the_maintained_grader_and_drops_offline_failures
 def test_published_sealed_task_keeps_the_release_controller_and_the_declared_network():
     published = b"# published controller\n"
     published_shared = b"# published shared controller\n"
-    lowered = sealed.published_sealed_task(json.dumps(_controller_task(BASE_COMMIT, published, published_shared))).task
+    lowered = sealed.published_sealed_task(json.dumps(_controller_task(BASE, published, published_shared))).task
 
     assert lowered.environment_requirements.offline_after_setup is False
     build = lowered.environment_requirements.docker_build
