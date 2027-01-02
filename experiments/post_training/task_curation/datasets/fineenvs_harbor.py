@@ -349,15 +349,21 @@ def _repair_go_toolchain(directory: Path) -> None:
     dockerfile.write_text(MISSING_GO_PATH.sub(GO_TOOLCHAIN_AUTO, text), encoding="utf-8")
 
 
+def prepare_repo2rlenv_package(directory: Path) -> float | None:
+    """Rewrite a Repo2RLEnv package in place: egress-guard host pins become setup and Go builds get their toolchain."""
+    pins = _egress_guard_host_pins(directory)
+    setup_timeout = _write_host_pins(directory, pins) if pins else None
+    _repair_go_toolchain(directory)
+    return setup_timeout
+
+
 def convert_repo2rlenv_package(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one Repo2RLEnv package, keeping its anti-contamination host pins as environment setup."""
     try:
         with TemporaryDirectory(prefix="repo2rlenv-package-") as root:
             directory = Path(root) / str(row.data["name"])
             extract_package(row.data["archive"], directory)
-            pins = _egress_guard_host_pins(directory)
-            setup_timeout = _write_host_pins(directory, pins) if pins else None
-            _repair_go_toolchain(directory)
+            setup_timeout = prepare_repo2rlenv_package(directory)
             return lower_directory(directory, row, JobSettings(setup_timeout=setup_timeout))
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)

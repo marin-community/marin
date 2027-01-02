@@ -448,12 +448,13 @@ def _lower_directory_package(
     prepare: Callable[[Path], None] | None,
     overlay_fallback: OverlayFallback,
     setup_command_placement: SetupCommandPlacement,
+    job: JobSettings = JobSettings(),
 ) -> TaskSpec | ImportRejection:
     try:
         if prepare is not None:
             prepare(directory)
         with _stash_environment_context(directory / "environment"):
-            task = lower_directory(directory, row)
+            task = lower_directory(directory, row, job)
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
     if isinstance(task, ImportRejection):
@@ -477,7 +478,7 @@ def _lower_directory_package(
             EXTERNAL_IMAGE_COPY_SUPPORT,
             RAW_BUILD_REQUIRED,
         }:
-            raw = lower_directory(directory, row)
+            raw = lower_directory(directory, row, job)
             if isinstance(raw, ImportRejection):
                 return raw
             environment = _normalized_requirements(raw.environment_requirements)
