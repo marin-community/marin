@@ -102,8 +102,12 @@ from experiments.post_training.task_curation.datasets.chip_sim.riscv_formal impo
 from experiments.post_training.task_curation.datasets.finedna import genomeqa
 from experiments.post_training.task_curation.datasets.lang_gap import multilingual as lang_gap_multilingual
 from experiments.post_training.task_curation.datasets.lc_ordinality import sources as lc_ordinality
+from experiments.post_training.task_curation.datasets.lean import formalverse as lean_formalverse
 from experiments.post_training.task_curation.datasets.lean import goedel_prover_v3 as lean_goedel_prover_v3
+from experiments.post_training.task_curation.datasets.lean import lean_arena as lean_arena
+from experiments.post_training.task_curation.datasets.lean import nemotron_lean_v4 as lean_nemotron_lean_v4
 from experiments.post_training.task_curation.datasets.lean import numina as lean_numina
+from experiments.post_training.task_curation.datasets.lean import openai_math as lean_openai_math
 from experiments.post_training.task_curation.datasets.lean import proofs as lean_proofs
 from experiments.post_training.task_curation.datasets.litmus import tasks as litmus
 from experiments.post_training.task_curation.datasets.nemotron_ultra import components as nemotron_ultra
@@ -193,6 +197,10 @@ def all_sources() -> dict[str, RlDataSource]:
         *physical_engineerings_last_exam.sources(),
         *lean_numina.sources(),
         *lean_goedel_prover_v3.sources(),
+        *lean_openai_math.sources(),
+        *lean_arena.sources(),
+        *lean_nemotron_lean_v4.sources(),
+        *lean_formalverse.sources(),
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),
