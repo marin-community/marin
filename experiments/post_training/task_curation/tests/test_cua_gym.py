@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+from pathlib import Path
 
 from taskcompendium.models import AgentMachine, ScriptGrader, Source
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -109,10 +111,12 @@ def test_calc_task_stages_bundle_and_uses_pinned_desktop_image():
     assert "cua-desktop-session" not in setup_script
     assert "cp /setup_files/" in setup_script
     assert "python3 - <<'CUA_SETUP_CAPTURE'" in setup_script
+    assert "/tmp/cua-ready.json" in setup_script
     verifier = {resource.path: base64.b64decode(resource.source.content_base64) for resource in task.resources.verifier}
     assert set(verifier) == {"reward.py", "cua_grade.py", "meta.json"}
     meta = json.loads(verifier["meta.json"])
     assert meta["mode"] == "verify_task" and meta["arg_name"] == "file_path" and meta["arg_kind"] == "file"
+    assert meta["all_suffixes"] == sorted(cua_gym.DOCUMENT_SUFFIXES)
 
 
 def test_writer_asset_bundle_lowers_open_and_sleep_with_standalone_reward():
@@ -198,3 +202,27 @@ def test_unbounded_while_true_is_rejected_but_bounded_loop_is_allowed():
     assert unbounded.reason == "unsupported_setup_interaction"
     bounded = _convert(setup_bytes=b"while True:\n    break\n")
     assert not isinstance(bounded, ImportRejection)
+
+
+def test_grader_workspace_snapshot_detects_changes_and_ignores_cua_scratch(tmp_path):
+    source = cua_gym.CUA_GRADE_SCRIPT
+    start = source.index("def _workspace_snapshot(meta):")
+    end = source.index("\ndef _coerce_reply", start)
+    home = tmp_path / "home"
+    scratch = tmp_path / "tmp"
+    home.mkdir()
+    scratch.mkdir()
+    book = home / "book.xlsx"
+    book.write_bytes(b"initial")
+    (scratch / "cua-probe.png").write_bytes(b"ignore")
+    (home / "notes.log").write_bytes(b"ignore")
+    code = source[start:end].replace('("/home/user", "/tmp")', f"({str(home)!r}, {str(scratch)!r})")
+    namespace = {"os": os, "Path": Path}
+    exec(code, namespace)
+    snapshot = namespace["_workspace_snapshot"]
+    meta = {"preferred_suffixes": [".xlsx"], "all_suffixes": [".xlsx"]}
+    ready = snapshot(meta)
+    assert set(ready) == {str(book)}
+    assert snapshot(meta) == ready
+    (home / "answer.xlsx").write_bytes(b"new")
+    assert snapshot(meta) != ready

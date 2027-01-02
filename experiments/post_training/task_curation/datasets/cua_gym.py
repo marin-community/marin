@@ -220,6 +220,7 @@ from pathlib import Path
 
 META_PATH = Path("/tests/meta.json")
 ARTIFACTS_PATH = Path("/tmp/cua-artifacts.json")
+READY_PATH = Path("/tmp/cua-ready.json")
 REWARD_PATH = Path("/tests/reward.py")
 REWARD_RE = re.compile(r"REWARD:\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)")
 
@@ -296,6 +297,34 @@ def _pick_path(meta):
     return str(candidates[0]["path"])
 
 
+def _workspace_snapshot(meta):
+    suffixes = {
+        str(suffix).lower()
+        for suffix in [*(meta.get("all_suffixes") or []), *(meta.get("preferred_suffixes") or [])]
+    }
+    files = {}
+    for root in ("/home/user", "/tmp"):
+        if not os.path.isdir(root):
+            continue
+        for directory, dirnames, filenames in os.walk(root):
+            dirnames[:] = [name for name in dirnames if name not in {".cache", ".config", "__pycache__"}]
+            for name in filenames:
+                path = Path(directory) / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                text = str(path)
+                if text.startswith("/tmp/cua-") or name.endswith(".log") or name.startswith(".~lock"):
+                    continue
+                if path.suffix.lower() not in suffixes:
+                    continue
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                files[text] = [stat.st_mtime_ns, stat.st_size]
+    return files
+
+
 def _coerce_reply(value):
     number = _number(value)
     if number is None:
@@ -359,16 +388,21 @@ def main():
         return 1
     buffer = io.StringIO()
     saved_stdout = os.dup(1)
+    ready = _load_json(READY_PATH, None)
+    unchanged = isinstance(ready, dict) and _workspace_snapshot(meta) == ready
     try:
         with open(os.devnull, "wb") as devnull:
             os.dup2(devnull.fileno(), 1)
             try:
-                score = _run_reward(meta, buffer)
+                score = 0.0 if unchanged else _run_reward(meta, buffer)
             finally:
                 sys.stdout.flush()
                 os.dup2(saved_stdout, 1)
         os.write(saved_stdout, (f"{float(score)}\n").encode("ascii"))
-        print(f"cua_grade score={score} mode={meta.get('mode')}", file=sys.stderr)
+        print(
+            f"cua_grade score={score} mode={meta.get('mode')} unchanged={unchanged}",
+            file=sys.stderr,
+        )
         return 0
     except Exception:
         traceback.print_exc(file=sys.stderr)
@@ -470,6 +504,30 @@ def main():
         "candidates": candidates,
     }
     Path("/tmp/cua-artifacts.json").write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    ready_suffixes = {suffix.lower() for suffix in SETTINGS["all_suffixes"]} | {
+        suffix.lower() for suffix in SETTINGS["preferred_suffixes"]
+    }
+    ready = {}
+    for root in ("/home/user", "/tmp"):
+        if not os.path.isdir(root):
+            continue
+        for directory, dirnames, filenames in os.walk(root):
+            dirnames[:] = [name for name in dirnames if name not in {".cache", ".config", "__pycache__"}]
+            for name in filenames:
+                path = Path(directory) / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                text = str(path)
+                if text.startswith("/tmp/cua-") or name.endswith(".log") or name.startswith(".~lock"):
+                    continue
+                if path.suffix.lower() not in ready_suffixes:
+                    continue
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                ready[text] = [stat.st_mtime_ns, stat.st_size]
+    Path("/tmp/cua-ready.json").write_text(json.dumps(ready, sort_keys=True), encoding="utf-8")
 
 
 main()
@@ -941,6 +999,7 @@ def convert_row_with_files(row: RawRow, archive_files: Mapping[str, Mapping[str,
                         "arg_optional": reward_meta.arg_optional,
                         "app_type": app_type,
                         "preferred_suffixes": list(APP_SUFFIXES[app_type]),
+                        "all_suffixes": sorted(DOCUMENT_SUFFIXES),
                         "task_id": row_id,
                     },
                     sort_keys=True,
