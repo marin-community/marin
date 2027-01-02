@@ -3,9 +3,9 @@
 
 """TMax-15K Harbor packages from the pinned public TMaxxx archive.
 
-The assigned ``laion/TMax-15K-Harbor`` Hugging Face repository currently answers 401/404 for the
-read token; the public repository carrying the same 14,601-task Harbor release is
-``TMaxxx/TMax-15K-Harbor`` at ``48a77eb0b017606c643ed905f96db41672914798``. Its ``tasks.zip``
+The pinned public repository carrying this 14,601-task Harbor release is
+``TMaxxx/TMax-15K-Harbor`` at ``48a77eb0b017606c643ed905f96db41672914798``; the assigned
+``laion/TMax-15K-Harbor`` URL did not resolve at intake (404/401). Its ``tasks.zip``
 holds one Harbor package directory per task (``task.toml`` schema 1.1, ``instruction.md``,
 ``environment/Dockerfile`` with base ``ubuntu:22.04`` and ``tests/test.sh`` + test script). The
 archive ships no solution directories, matching TMax's no-oracle release. All 1,000 task ids in
@@ -42,12 +42,12 @@ from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.calibforge_fixtures import write_tar_gz
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
     REGISTRY_HOSTS,
-    convert_package_with_shared_bases,
+    convert_package_or_defect,
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import (
@@ -75,11 +75,11 @@ LEGACY_PROVENANCE_URL = (
 
 NOTES = (
     "TRAIN 14,601 Harbor packages exported from the TMax-15K corpus at TMaxxx/TMax-15K-Harbor "
-    f"@{REVISION} (the assigned laion/TMax-15K-Harbor URL answers 401/404; the pinned laion "
-    "legacy release names that parent archive and the same upstream allenai/TMax-15K revision). "
-    "Each package carries instruction.md, schema-1.1 task.toml, an ubuntu:22.04 Dockerfile "
-    "environment and programmatic tests; no solution directories are shipped. License follows "
-    "the upstream allenai/TMax-15K@e3ded940 card (license: odc-by)."
+    f"@{REVISION} (the assigned laion/TMax-15K-Harbor URL did not resolve at intake; the pinned "
+    "laion legacy release names that parent archive and the same upstream allenai/TMax-15K "
+    "revision). Each package carries instruction.md, schema-1.1 task.toml, an ubuntu:22.04 "
+    "Dockerfile environment and programmatic tests; no solution directories are shipped. "
+    "License follows the upstream allenai/TMax-15K@e3ded940 card (license: odc-by)."
 )
 
 
@@ -155,16 +155,7 @@ def read_tmax_zip(path: StoragePath, _context: ConversionContext) -> Iterator[di
 
 def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
     """Lower one TMax Harbor package, preserving its task directory name as the task id."""
-    try:
-        task = convert_package_with_shared_bases(row, context)
-    except RuntimeError as error:
-        if str(error).startswith("Cannot resolve image"):
-            return ImportRejection(
-                kind=ImportFailureKind.SOURCE_DEFECT,
-                reason="unresolvable_image",
-                detail=str(error)[:300],
-            )
-        raise
+    task = convert_package_or_defect(row, context)
     if isinstance(task, ImportRejection):
         return task
     return task.model_copy(update={"id": str(row.data["name"])})
