@@ -37,7 +37,14 @@ from shellbox.backends.local.cgroup import (
     check_cgroup_parent,
     delegated_cgroup_parent,
 )
-from shellbox.backends.local.images import ROOT_IMAGE_USERS, PreparedLocalImage, prepare_local_image
+from shellbox.backends.local.images import (
+    IMAGE_CACHE_HOME_SUBDIR,
+    ROOT_IMAGE_USERS,
+    UNPACK_CACHE_SUBDIR,
+    PreparedLocalImage,
+    copy_rootfs,
+    unpack_cached_rootfs,
+)
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
@@ -1291,10 +1298,12 @@ class LocalMachineFactory(MachineFactory):
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
     and any bwrap on ``PATH`` that starts the requested sandbox.
 
-    Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
-    must be digest pinned. Only root image users are supported. ``ttl`` bounds the lifetime of
-    a task. With delegated cgroups, command interruption preserves the task;
-    without delegation it closes every container in the task.
+    Prepared images unpack once per node into a shared read-only rootfs, and each
+    machine starts from it with a private copy of that tree, without host program
+    mounts. Registry inputs must be digest pinned. Only root image users are
+    supported. ``ttl`` bounds the lifetime of a task. With delegated cgroups,
+    command interruption preserves the task; without delegation it closes every
+    container in the task.
     """
 
     backend: Backend = Backend.LOCAL
@@ -1326,7 +1335,7 @@ class LocalMachineFactory(MachineFactory):
         self._cgroup_parent = cgroup_parent
         self._max_idle_cgroups = max_idle_cgroups
         self._image_mode = image_mode
-        self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
+        self.image_cache = process_image_cache(image_cache or Path.home() / IMAGE_CACHE_HOME_SUBDIR, authfile, policy)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
         missing = [str(directory) for directory in self.read_only if not directory.is_dir()]
@@ -1339,6 +1348,7 @@ class LocalMachineFactory(MachineFactory):
         self.system_directories = system_directories
         self._bwrap_override = bwrap
         self._selected_bwrap: Path | None = None
+        self.unpack_cache = self.image_cache.directory / UNPACK_CACHE_SUBDIR
 
     @cached_property
     def _system_programs(self) -> tuple[tuple[Mount, ...], tuple[Path, ...]]:
@@ -1546,14 +1556,14 @@ class LocalMachineFactory(MachineFactory):
         bundle = parent / "bundle"
         machine = None
 
-        async def prepare() -> PreparedLocalImage:
+        async def cached_rootfs() -> PreparedLocalImage:
             try:
                 prepared = (
                     source
                     if isinstance(source, PreparedImage)
                     else await asyncio.to_thread(self.image_cache.prepare, source)
                 )
-                return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
+                return await asyncio.to_thread(unpack_cached_rootfs, prepared, self.unpack_cache, self.umoci)
             except UnsupportedImagePlatform as error:
                 raise UnsupportedMachineSpec(str(error)) from error
             except FileNotFoundError as error:
@@ -1561,18 +1571,21 @@ class LocalMachineFactory(MachineFactory):
                     raise MachineStartupRefused("Local image preparation requires skopeo") from error
                 raise
 
-        preparation = asyncio.create_task(prepare())
+        preparation = asyncio.create_task(cached_rootfs())
+        copying: asyncio.Task[Path] | None = None
         try:
-            image = await asyncio.shield(preparation)
-            effective = replace(spec, workdir=spec.workdir or image.workdir)
+            cached = await asyncio.shield(preparation)
+            copying = asyncio.create_task(asyncio.to_thread(copy_rootfs, cached.root, bundle / "rootfs"))
+            root = await asyncio.shield(copying)
+            effective = replace(spec, workdir=spec.workdir or cached.workdir)
             machine = LocalMachine(
                 effective,
                 bwrap=bwrap,
-                root=image.root,
+                root=root,
                 layers=None,
                 mounts=(),
-                environment={"PATH": DEFAULT_PATH, "HOME": "/root", **image.environment},
-                image=image,
+                environment={"PATH": DEFAULT_PATH, "HOME": "/root", **cached.environment},
+                image=cached,
                 bundle=parent,
                 cgroup_pool=self._cgroup_pool,
             )
@@ -1580,16 +1593,18 @@ class LocalMachineFactory(MachineFactory):
             await _prepare_image_guest(machine, aliases)
             return machine
         except BaseException as error:
-            # A cancelled to_thread still writes its bundle. Reclaim it only
-            # after the trusted unpacker has stopped.
+            # A cancelled copy still writes its target. Reclaim it after the copy
+            # itself has stopped, and leave the digest's shared tree to the cache.
             async def cleanup() -> None:
-                try:
-                    await preparation
-                finally:
-                    if machine is not None:
-                        await machine._close_local()
-                    else:
-                        await asyncio.to_thread(_remove, parent)
+                if copying is not None and not copying.done():
+                    try:
+                        await copying
+                    except asyncio.CancelledError:
+                        pass  # The cancelled start still owns the target and removes it below.
+                if machine is not None:
+                    await machine._close_local()
+                else:
+                    await asyncio.to_thread(_remove, parent)
 
             try:
                 await finish_owned(own_cleanup(cleanup()))
