@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 
 import torch
-from marin.merging.checkpoint import CheckpointReader, CheckpointSource
+from marin.merging.checkpoint import INCOMPLETE_NAME, CheckpointReader, CheckpointSource
 from marin.merging.constrained import (
     TensorSupport,
     export_constrained,
@@ -20,6 +20,7 @@ from marin.merging.constrained import (
     validate_audit_location,
 )
 from rigging.filesystem.buckets import filesystem_for
+from rigging.filesystem.storage_path import StoragePath, prefix_join
 
 
 def blend_serial_row(previous, donor, selected, fraction, name, row, base):
@@ -39,13 +40,26 @@ def materialize_serial_stage(
     stage_number: int,
     support: tuple[TensorSupport, ...],
     transform: Callable[[str, int | None, torch.Tensor], torch.Tensor],
+    *,
+    resume_incomplete: bool = False,
 ) -> dict:
     """Materialize and finalize one serial stage against the original Base."""
     output = stage["output"]
     audit_fs, audit_path = filesystem_for(stage["audit"])
     validate_audit_location(stage["audit"], output)
     if audit_fs.exists(audit_path):
-        raise FileExistsError(stage["audit"])
+        if not resume_incomplete:
+            raise FileExistsError(stage["audit"])
+        audit = json.loads(audit_fs.cat_file(audit_path))
+        if (
+            audit["output"] != output
+            or audit["serial_stage"] != stage_number
+            or audit["recipe"] != json.loads(json.dumps(recipe))
+            or StoragePath(prefix_join(output, INCOMPLETE_NAME)).exists()
+        ):
+            raise ValueError(f"Existing serial audit is incompatible with this stage: {stage['audit']}")
+        logging.info("Reusing completed audit for serial stage %d", stage_number)
+        return audit
     start = time.monotonic()
     audit = export_constrained(
         original,
@@ -54,6 +68,7 @@ def materialize_serial_stage(
         recipe["support_cap"],
         recipe["change_cap"],
         transform,
+        resume_incomplete=resume_incomplete,
     )
     audit.update(recipe=recipe, serial_stage=stage_number, elapsed_seconds=time.monotonic() - start)
     finalize_constrained_export(audit, stage["audit"])

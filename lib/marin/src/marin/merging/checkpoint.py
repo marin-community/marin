@@ -8,7 +8,7 @@ import json
 import logging
 import re
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol
 
 import safetensors.torch
 import torch
@@ -68,6 +68,10 @@ class CurvatureMerge:
     epsilon: float
 
 
+class TensorReader(Protocol):
+    def tensor(self, name: str) -> torch.Tensor: ...
+
+
 class CheckpointReader:
     """Keep only the most recently requested shard of one checkpoint in memory."""
 
@@ -106,6 +110,24 @@ class CheckpointReader:
                     self.tensors[tensor_name] = tensor.to(torch.float32)
             self.shard_name = shard
         return self.tensors[name]
+
+
+def checkpoint_headers(reader: CheckpointReader) -> dict:
+    """Read Safetensors headers and verify their complete tensor inventory against the index."""
+    headers = {}
+    indexed_names = set()
+    for shard in sorted(set(reader.weight_map.values())):
+        with reader.fs.open(prefix_join(reader.path, shard), "rb", block_size=256 * 1024) as stream:
+            header_size = int.from_bytes(stream.read(8), "little")
+            header = json.loads(stream.read(header_size))
+        headers[shard] = header
+        for name in header.keys() - {"__metadata__"}:
+            if reader.weight_map.get(name) != shard or name in indexed_names:
+                raise ValueError(f"Index mismatch in {reader.source.path}: {name}")
+            indexed_names.add(name)
+    if indexed_names != reader.weight_map.keys():
+        raise ValueError(f"Missing indexed tensors: {reader.source.path}")
+    return headers
 
 
 def merge_checkpoint(

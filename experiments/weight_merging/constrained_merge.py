@@ -22,18 +22,13 @@ from marin.merging.constrained import (
 from marin.merging.isospectral import isospectral_merge
 from rigging.filesystem.buckets import filesystem_for
 
-from experiments.weight_merging.merge import merge_parameters
+from experiments.weight_merging.merge import merge_parameters, recipe_donors
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recipe", type=Path, required=True)
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO)
-    recipe = json.loads(args.recipe.read_text())
+def run(recipe: dict) -> None:
     torch.set_num_threads(recipe["threads"])
     base = CheckpointReader(CheckpointSource(**recipe["base"]))
-    donors = [CheckpointReader(CheckpointSource(**item)) for item in recipe["donors"]]
+    donors = recipe_donors(base, recipe)
     support = tuple(TensorSupport(x["name"], None if x["rows"] is None else tuple(x["rows"])) for x in recipe["support"])
     params = recipe["parameters"].copy()
     iso = params["method"] == "iso"
@@ -71,7 +66,7 @@ def main() -> None:
                 fraction = recipe["transfer_fraction"]
             donor = values[donor_index]
             if fraction == 1:
-                return donor
+                return donor.to(value.dtype)
             return (value.float() + fraction * (donor.float() - value.float())).to(value.dtype)
         if iso:
             device = torch.device("cuda:0")
@@ -106,6 +101,14 @@ def main() -> None:
         audit["iso_diagnostics"] = diagnostics
     finalize_constrained_export(audit, recipe["audit"])
     logging.info("Completed policy audit: %s; changed %.6f%%", recipe["audit"], audit["changed_percent"])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recipe", type=Path, required=True)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+    run(json.loads(args.recipe.read_text()))
 
 
 if __name__ == "__main__":

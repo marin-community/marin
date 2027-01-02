@@ -115,9 +115,22 @@ def merge_tensor(
     if parameters.ram is not None:
         return _cast_result(_ram_merge(base, donors, parameters.ram), anchor.dtype, tensor_name)
 
+    update = task_vector_update([donor.float() - base for donor in donors], parameters, tensor_name=tensor_name)
+    return _cast_result(update.add_(base), anchor.dtype, tensor_name)
+
+
+def task_vector_update(deltas: list[torch.Tensor], parameters: MergeParameters, *, tensor_name: str) -> torch.Tensor:
+    """Combine explicit FP32 task vectors in place before adding and rounding the anchor."""
+    if parameters.method not in (
+        MergeMethod.TASK_ARITHMETIC,
+        MergeMethod.TIES,
+        MergeMethod.DARE_LINEAR,
+        MergeMethod.DARE_TIES,
+    ):
+        raise ValueError(f"Unsupported task vector method: {parameters.method}")
     updates = []
-    for index, (coefficient, donor) in enumerate(zip(parameters.coefficients, donors, strict=True)):
-        update = donor.float() - base
+    for index, (coefficient, delta) in enumerate(zip(parameters.coefficients, deltas, strict=True)):
+        update = delta
         if parameters.method in (MergeMethod.DARE_LINEAR, MergeMethod.DARE_TIES):
             digest = hashlib.sha256(f"{parameters.seed}:{tensor_name}:{index}".encode()).digest()
             generator = torch.Generator(device="cpu").manual_seed(int.from_bytes(digest[:8], "little"))
@@ -132,20 +145,19 @@ def merge_tensor(
             update.mul_(mask.reshape(update.shape))
         updates.append(update.mul_(coefficient))
 
-    result = torch.zeros_like(base)
+    result = torch.zeros_like(updates[0])
     for update in updates:
         result.add_(update)
     if parameters.method in (MergeMethod.TIES, MergeMethod.DARE_TIES):
         elected = result.sign()
         result.zero_()
-        mass = torch.zeros_like(base)
+        mass = torch.zeros_like(result)
         for coefficient, update in zip(parameters.coefficients, updates, strict=True):
             agree = (update.sign() == elected) & (update != 0)
             result.add_(update * agree)
             mass.add_(agree, alpha=coefficient)
         result.div_(mass.masked_fill(mass == 0, 1))
-    result.mul_(parameters.scale).add_(base)
-    return _cast_result(result, anchor.dtype, tensor_name)
+    return result.mul_(parameters.scale)
 
 
 def _cast_result(result: torch.Tensor, dtype: torch.dtype, tensor_name: str) -> torch.Tensor:
