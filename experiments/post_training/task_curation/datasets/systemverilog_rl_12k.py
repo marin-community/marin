@@ -89,9 +89,7 @@ def repair_task(document: str) -> NormalizedTask:
     if isinstance(placement, GraderMachine) and placement.environment is not None:
         grader_env = _offline_after_setup(placement.environment)
         if grader_env is not placement.environment:
-            grader = grader.model_copy(
-                update={"placement": placement.model_copy(update={"environment": grader_env})}
-            )
+            grader = grader.model_copy(update={"placement": placement.model_copy(update={"environment": grader_env})})
     repaired = task.model_copy(
         update={
             "resources": task.resources.model_copy(update={"verifier": verifier}),
