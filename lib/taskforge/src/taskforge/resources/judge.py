@@ -13,6 +13,7 @@ from functools import partial
 import httpx
 from pydantic import TypeAdapter
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
+from verifyit.modes.grade_judge import ScoreRetryFormat
 
 from taskforge.effects.context import Context
 from taskforge.llm.policy import LLMPolicy
@@ -33,6 +34,7 @@ class JudgeEngine:
     engine: Engine
     ctx: Context
     client: InferenceClient
+    score_retry_format: ScoreRetryFormat = ScoreRetryFormat.TEXT
 
     async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
         connection = spec.judge_connection
@@ -59,7 +61,13 @@ class JudgeEngine:
                     "max_continuations": 0,
                 }
             )
-            event = InferenceRequest(messages, (), sampling, sample=sample)
+            event = InferenceRequest(
+                messages,
+                (),
+                sampling,
+                sample=sample,
+                response_format=payload.get("response_format"),
+            )
             sample += 1
             async with self.ctx.scope("judge"):
                 self.ctx.resource(self.client, self.client.fingerprint)
@@ -118,8 +126,17 @@ class JudgeEngine:
             except Exception as error:
                 raise _EffectFailure(error) from error
 
+        retry_format = connection.score_retry_format
+        if self.score_retry_format is not ScoreRetryFormat.TEXT:
+            retry_format = self.score_retry_format
         spec = spec.model_copy(
-            update={"judge_connection": replace(connection, transport=httpx.MockTransport(transport))}
+            update={
+                "judge_connection": replace(
+                    connection,
+                    transport=httpx.MockTransport(transport),
+                    score_retry_format=retry_format,
+                )
+            }
         )
         try:
             return await self.engine.run_task(spec, model, rollout_id=rollout_id)

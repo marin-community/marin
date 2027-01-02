@@ -35,6 +35,9 @@ from taskforge.llm.policy import (
     LLMProviderConfig,
     Message,
 )
+from taskforge.model.llm import Message as InferenceMessage
+from taskforge.model.llm import Role
+from taskforge.resources.inference import GlmInference, InferenceRequest
 
 MESSAGES: list[Message] = [{"role": "user", "content": "hi"}]
 Run = Callable[..., Completion]
@@ -129,6 +132,26 @@ def test_request_fields_reach_the_wire(fake_glm: FakeGlm, fast_provider: LLMProv
     request = fake_glm.requests[0]
     assert (request["tools"], request["tool_choice"], request["structured_outputs"]) == (tools, tool_choice, constraint)
     assert request["chat_template_kwargs"] == {"reasoning_effort": "high"}
+
+
+async def test_structured_judge_request_crosses_the_inference_provider_wire(
+    fake_glm: FakeGlm,
+    fast_provider: LLMProviderConfig,
+) -> None:
+    response_format: dict[str, object] = {
+        "type": "json_schema",
+        "json_schema": {"name": "score", "schema": {"type": "object"}},
+    }
+    ordinary = InferenceRequest((InferenceMessage(Role.USER, "Grade the answer."),), (), LLMPolicy())
+    structured = replace(ordinary, response_format=response_format)
+    fake_glm.stream(content='{"score":1}')
+
+    async with GlmClient(FixedEndpoint(endpoint(fake_glm.base_url)), fast_provider) as client:
+        result = await GlmInference(client, "test-provider").complete(structured)
+
+    assert result.content == '{"score":1}'
+    assert fake_glm.requests[0]["response_format"] == response_format
+    assert structured.identity() != ordinary.identity()
 
 
 def test_tool_call_deltas_are_joined(fake_glm: FakeGlm, run: Run) -> None:

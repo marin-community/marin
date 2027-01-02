@@ -352,6 +352,56 @@ def test_checklist_scores_the_fraction_of_criteria_the_judge_passes(tmp_path, fa
     assert CRITERIA[1] in fake_judge.prompts[1] and CRITERIA[0] not in fake_judge.prompts[1]
 
 
+def test_checklist_format_retry_keeps_the_criterion_and_offers_only_binary_scores(tmp_path, fake_judge):
+    fake_judge.replies = ["The candidate meets this requirement.", "SCORE: 1", "SCORE: 0"]
+    workspace = _workspace(tmp_path, "candidate")
+    verdict = grade_judge.grade(JudgeSpec(rubric="checklist", criteria=CRITERIA[:2]), tmp_path, workspace)
+
+    assert (verdict.status, verdict.reward) == (Status.SCORED, 0.5)
+    initial, correction, next_criterion = fake_judge.prompts
+    assert correction.startswith(initial)
+    score_options = {line for line in correction.removeprefix(initial).splitlines() if line.startswith("SCORE:")}
+    assert score_options == {"SCORE: 0", "SCORE: 1"}
+    assert CRITERIA[1] in next_criterion and CRITERIA[0] not in next_criterion
+    assert [row["attempt_count"] for row in verdict.detail["criteria"]] == [2, 1]
+
+
+@pytest.mark.parametrize(
+    ("retry_reply", "expected"),
+    [
+        ('{"score": 0}', 0.0),
+        ('{"score": 1}', 1.0),
+        ('{"score": 0.5}', None),
+        ('{"score": true}', None),
+        ('{"score": 0, "score": 1}', None),
+        ('{"score": 1, "alternative": 0}', None),
+    ],
+)
+def test_checklist_with_structured_retry_rejects_malformed_scores(fake_judge, retry_reply, expected):
+    model = "fixture-model"
+    fake_judge.replies = ["The candidate meets the requirement.", retry_reply]
+    connection = grade_judge.JudgeConnection(
+        f"http://127.0.0.1:{fake_judge.server_port}/v1",
+        "fixture-key",
+        score_retry_format=grade_judge.ScoreRetryFormat.BINARY_JSON,
+    )
+    spec = JudgeSpec(rubric="checklist", criteria=(CRITERIA[0],), model=model)
+    if expected is None:
+        with pytest.raises(GradingInfraError):
+            grade_judge.grade_judge_candidate(spec, "candidate", connection=connection)
+    else:
+        verdict = grade_judge.grade_judge_candidate(spec, "candidate", connection=connection)
+        assert verdict.reward == expected
+
+    initial, correction = fake_judge.requests
+    assert "response_format" not in initial
+    assert correction["messages"][-1]["content"].startswith(initial["messages"][-1]["content"])
+    shape = correction["response_format"]["json_schema"]["schema"]
+    assert shape["properties"]["score"]["enum"] == [0, 1]
+    assert shape["additionalProperties"] is False
+    assert initial["model"] == correction["model"] == model
+
+
 def test_checklist_records_attempts_per_criterion(tmp_path, fake_judge):
     fake_judge.replies = ["SCORE: 1", "SCORE: 1", "SCORE: 0"]
     fake_judge.finish_reasons = ["length", "stop", "stop"]

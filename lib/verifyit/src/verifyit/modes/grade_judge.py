@@ -39,6 +39,7 @@ from typing import Any, Literal, TypedDict, TypeVar, cast
 import openai
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 
+from verifyit.compat import StrEnum
 from verifyit.file_ops.read import read_text
 from verifyit.grade import (
     Aggregation,
@@ -130,8 +131,16 @@ _LABEL_SCAN_JSON = "json"
 _LABEL_SCAN_PATTERN = "pattern"
 
 SCORE_PATTERN = re.compile(r"score\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+BINARY_SCORES = (0.0, 1.0)
 
 logger = logging.getLogger(__name__)
+
+
+class ScoreRetryFormat(StrEnum):
+    """Endpoint protocol to use after an invalid score response."""
+
+    TEXT = "text"
+    BINARY_JSON = "binary_json"
 
 
 @dataclass(frozen=True)
@@ -149,6 +158,7 @@ class JudgeConnection:
     """Allowlisted judge request overrides (OpenRouter ``provider`` routing and ``reasoning_effort``)."""
     transport: Any = field(default=None, kw_only=True, repr=False, compare=False)
     """Optional in-process HTTP transport; runtime-only, like the endpoint credentials."""
+    score_retry_format: ScoreRetryFormat = field(default=ScoreRetryFormat.TEXT, kw_only=True)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "extra_body", validate_judge_extra_body(self.extra_body))
@@ -169,6 +179,7 @@ class _JudgeClient:
 
     api: openai.OpenAI
     extra_body: dict[str, Any]
+    score_retry_format: ScoreRetryFormat
 
 
 @dataclass(frozen=True)
@@ -183,6 +194,13 @@ class _ScoreResult:
     score: float
     reply: str
     attempts: tuple[_CompletionAttempt, ...]
+
+
+@dataclass(frozen=True)
+class _ScoreRequest:
+    spec: JudgeSpec
+    prompt: str
+    format: ScoreRetryFormat = ScoreRetryFormat.TEXT
 
 
 @dataclass(frozen=True)
@@ -877,7 +895,9 @@ def _client(spec: JudgeSpec, connection: JudgeConnection | None) -> tuple[_Judge
         max_retries=0,
         http_client=http_client,
     )
-    return _JudgeClient(client, connection.extra_body if connection else env_extra_body()), model
+    extra_body = connection.extra_body if connection else env_extra_body()
+    score_retry_format = connection.score_retry_format if connection else ScoreRetryFormat.TEXT
+    return _JudgeClient(client, extra_body, score_retry_format), model
 
 
 def _question(spec: JudgeSpec) -> str:
@@ -906,7 +926,7 @@ def _judge_checklist(
             context=context_block, question=_question(spec), candidate=candidate.strip(), criterion=criterion.strip()
         )
         try:
-            result = _ask(spec, client, model, prompt, allowed_scores=(0.0, 1.0))
+            result = _ask(spec, client, model, prompt, allowed_scores=BINARY_SCORES)
         except GradingInfraError as error:
             raise GradingInfraError(
                 str(error), model=model, criteria=[*results, {"criterion": criterion, **error.detail}]
@@ -926,12 +946,13 @@ def _judge_checklist(
 def _ask(
     spec: JudgeSpec, client: _JudgeClient, model: str, prompt: str, *, allowed_scores: tuple[float, ...]
 ) -> _ScoreResult:
-    """Parse a final SCORE, retrying truncated replies with the larger budget."""
+    """Parse a final SCORE, retrying truncation and correcting malformed replies."""
     attempts: list[_CompletionAttempt] = []
     budgets = _completion_budgets(spec)
+    request = _ScoreRequest(spec, prompt)
     for attempt in range(1, spec.parse_attempts + 1):
         for index, budget in enumerate(budgets):
-            response = _complete(spec, client, model, prompt, budget)
+            response = _complete(request.spec, client, model, request.prompt, budget)
             choice = _completion_choice(response)
             attempts.append(
                 _CompletionAttempt(
@@ -948,14 +969,60 @@ def _ask(
                 reply = _completed_text(choice)
             except RuntimeError as error:
                 raise GradingInfraError(str(error), **_attempt_detail(attempts)) from error
-            score = _score(reply, allowed_scores)
+            structured = request.format is ScoreRetryFormat.BINARY_JSON
+            score = _binary_json_score(reply) if structured else _score(reply, allowed_scores)
             if score is not None:
-                return _ScoreResult(score, reply, tuple(attempts))
+                return _ScoreResult(score, f"SCORE: {score:g}" if structured else reply, tuple(attempts))
             logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
+            request = _score_correction(spec, prompt, allowed_scores, client.score_retry_format)
             break
     raise GradingInfraError(
         f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts", **_attempt_detail(attempts)
     )
+
+
+def _score_correction(
+    spec: JudgeSpec,
+    prompt: str,
+    scores: tuple[float, ...],
+    retry_format: ScoreRetryFormat,
+) -> _ScoreRequest:
+    """Choose the request and parser for a malformed score retry."""
+    if scores == BINARY_SCORES and retry_format is ScoreRetryFormat.BINARY_JSON and not spec.response_format:
+        response_format = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "criterion_score",
+                "schema": {
+                    "type": "object",
+                    "properties": {"score": {"type": "integer", "enum": list(map(int, scores))}},
+                    "required": ["score"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        return _ScoreRequest(
+            replace(spec, response_format=response_format),
+            f"{prompt}\n\nApply the same rubric. Put the final binary score in the JSON score field.",
+            ScoreRetryFormat.BINARY_JSON,
+        )
+    lines = "\n".join(f"SCORE: {value:g}" for value in scores)
+    return _ScoreRequest(
+        spec,
+        f"{prompt}\n\nThe previous response did not contain a valid score. "
+        f"Apply the same rubric and return only one of these lines:\n{lines}",
+    )
+
+
+def _binary_json_score(reply: str) -> float | None:
+    try:
+        result = json.loads(reply, object_pairs_hook=unique_object)
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or result.keys() != {"score"}:
+        return None
+    score = result["score"]
+    return float(score) if isinstance(score, int) and not isinstance(score, bool) and score in BINARY_SCORES else None
 
 
 def _attempt_detail(attempts: tuple[_CompletionAttempt, ...] | list[_CompletionAttempt]) -> dict[str, object]:
