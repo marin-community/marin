@@ -7,6 +7,7 @@ from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, Tex
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
+from experiments.post_training.task_curation.datasets.cascade.tasks import IF_RL_SUBSET
 from experiments.post_training.task_curation.datasets.cascade.tasks import convert as convert_cascade
 from experiments.post_training.task_curation.datasets.lean.goedel import convert_goedel
 
@@ -30,7 +31,8 @@ def test_cascade_rejects_unsupported_agents_with_typed_reasons(agent_name: str, 
         Source(dataset="fixture", revision="pin", row="0", importer_revision="1"),
         {"agent_ref": {"name": agent_name}},
     )
-    result = convert_cascade(row, _context())
+    # The rejection is typed before the subset is consulted, so the fixture names the IF-RL subset.
+    result = convert_cascade(row, _context(), subset=IF_RL_SUBSET)
     assert isinstance(result, ImportRejection)
     assert result.reason == expected_reason
 
