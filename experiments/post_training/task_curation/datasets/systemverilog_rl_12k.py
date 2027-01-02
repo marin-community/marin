@@ -24,7 +24,8 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 
-from taskcompendium.models import ScriptGrader, TaskSpec
+from shellbox.machine import NetworkPolicy
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, ScriptGrader, TaskSpec
 from taskcompendium.pipeline.models import NormalizedTask, field_change
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
@@ -82,11 +83,53 @@ def repair_task(document: str) -> NormalizedTask:
         inline_resource(GRADER_PATH, script) if resource.path == GRADER_PATH else resource
         for resource in task.resources.verifier
     )
-    repaired = task.model_copy(update={"resources": task.resources.model_copy(update={"verifier": verifier})})
-    changes = field_change(
-        f"resources.verifier.{GRADER_PATH}",
-        original=PUBLISHED_GRADER_SHA256,
-        replacement=hashlib.sha256(script).hexdigest(),
-        reason="Install the maintained SystemVerilog mutant grader",
+    environment = _offline_after_setup(task.environment_requirements)
+    grader = task.grader
+    placement = getattr(grader, "placement", None)
+    if isinstance(placement, GraderMachine) and placement.environment is not None:
+        grader_env = _offline_after_setup(placement.environment)
+        if grader_env is not placement.environment:
+            grader = grader.model_copy(
+                update={"placement": placement.model_copy(update={"environment": grader_env})}
+            )
+    repaired = task.model_copy(
+        update={
+            "resources": task.resources.model_copy(update={"verifier": verifier}),
+            "environment_requirements": environment,
+            "grader": grader,
+        }
     )
-    return NormalizedTask(repaired, changes)
+    changes = list(
+        field_change(
+            f"resources.verifier.{GRADER_PATH}",
+            original=PUBLISHED_GRADER_SHA256,
+            replacement=hashlib.sha256(script).hexdigest(),
+            reason="Install the maintained SystemVerilog mutant grader",
+        )
+    )
+    if environment is not task.environment_requirements:
+        changes.extend(
+            field_change(
+                "environment_requirements.offline_after_setup",
+                original="false",
+                replacement="true",
+                reason="SystemVerilog verifies offline after its image setup",
+            )
+        )
+    if grader is not task.grader:
+        changes.extend(
+            field_change(
+                "grader.placement.environment.offline_after_setup",
+                original="false",
+                replacement="true",
+                reason="SystemVerilog verifies offline after its image setup",
+            )
+        )
+    return NormalizedTask(repaired, tuple(changes))
+
+
+def _offline_after_setup(environment: EnvironmentRequirements) -> EnvironmentRequirements:
+    """Turn a declared network allowance into setup-only access after the environment image is built."""
+    if environment.network is NetworkPolicy.ALLOW and not environment.offline_after_setup:
+        return environment.model_copy(update={"offline_after_setup": True})
+    return environment
