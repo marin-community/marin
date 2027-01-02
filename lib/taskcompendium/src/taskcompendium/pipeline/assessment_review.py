@@ -127,9 +127,10 @@ def _curation_context(manifest: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _request(
+def assessment_request(
     packet: dict[str, Any], *, curation: dict[str, Any], rubric: str, model: str, max_tokens: int
 ) -> dict[str, Any]:
+    """Build a chat completion request for a single assessment packet."""
     evidence = json.loads(packet["packet_json"])
     allowed = sorted({*evidence, "curation"})
     schema = TaskJudgment.model_json_schema()
@@ -177,9 +178,11 @@ def _request(
     }
 
 
-def _records(
+def assessment_records(
     output: str, packets: dict[str, dict[str, Any]], *, coerced: set[str] | None = None
 ) -> list[TypedBatchRecord[TaskJudgment]]:
+    """Read cited task judgments and retain failed or unavailable responses."""
+
     def validate(value: str, task_id: str) -> TaskJudgment:
         arguments, repaired = _coerce_evidence_ids(json.loads(value))
         judgment = TaskJudgment.model_validate(arguments)
@@ -203,7 +206,7 @@ def _records(
 
 
 def _valid_completion(output: str, task_id: str, *, packets: dict[str, dict[str, Any]]) -> bool:
-    return _records(output, {task_id: packets[task_id]})[0].status == ReviewStatus.REVIEWED
+    return assessment_records(output, {task_id: packets[task_id]})[0].status == ReviewStatus.REVIEWED
 
 
 def _grade_shard(
@@ -229,7 +232,9 @@ def _grade_shard(
         # produced it, so a later clean answer cannot inherit the coercion mark.
         coerced: set[str] = set()
         requests = [
-            _request(packet, curation=curation, rubric=rubric, model=model.model, max_tokens=budgets[packet["task_id"]])
+            assessment_request(
+                packet, curation=curation, rubric=rubric, model=model.model, max_tokens=budgets[packet["task_id"]]
+            )
             for packet in pending.values()
         ]
         if attempt > 1:
@@ -255,11 +260,12 @@ def _grade_shard(
             ({"attempt": attempt, **asdict(observation)} for observation in result.observations),
             str(StoragePath(output_root) / f"responses/attempt-{attempt:02d}.jsonl"),
         )
-        for record in _records(result.output, pending, coerced=coerced):
+        for record in assessment_records(result.output, pending, coerced=coerced):
             value = record.value
+            packet = packets[record.task_id]
             grades[record.task_id] = {
                 "task_id": record.task_id,
-                "cohort": packets[record.task_id]["cohort"],
+                "cohort": packet["cohort"],
                 "status": ReviewStatus.REVIEWED if value is not None else ReviewStatus.UNAVAILABLE,
                 "verdict": value.verdict if value is not None else Verdict.UNKNOWN,
                 "explanation": value.explanation if value is not None else record.detail or "Judgment unavailable",

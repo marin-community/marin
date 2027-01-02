@@ -35,23 +35,24 @@ from experiments.post_training.task_curation.source import EXCLUDED_TAG, RlDataS
 
 @dataclass(frozen=True)
 class PrebuiltCohort:
-    """A pinned release and its expected row count."""
+    """Where a published cohort lives and how much of it this source expects.
+
+    A locator states no use of its own: the cohort inherits its use from the source
+    declaration unless the cohort itself records one.
+    """
 
     name: str
     version: str
     repo: str
     revision: str
     expected_rows: int
+    intended_use: IntendedUse | None = None
     defect_keys: frozenset[str] = frozenset()
     """Published task ids this release cannot grade, pinned from an audit of their own reference.
 
     ``expected_rows`` counts the gradeable rows. Every pinned key must still be in the published
     cohort, so a moved pin fails here instead of silently admitting a defective task.
     """
-
-    @property
-    def intended_use(self) -> IntendedUse:
-        return IntendedUse.TRAIN
 
     @property
     def dataset(self) -> SourceReference:
@@ -261,7 +262,7 @@ def _prebuilt_artifact(
                 (directory / "part-00000.parquet").upload_from(str(view))
         manifest = {
             "mode": invocation.mode.value,
-            "intended_use": config.intended_use.value,
+            "intended_use": (config.intended_use or IntendedUse.TRAIN).value,
             "input_rows": count,
             "converted_rows": admitted,
             "admitted_rows": admitted,
