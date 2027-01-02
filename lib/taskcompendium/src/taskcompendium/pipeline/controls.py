@@ -357,11 +357,17 @@ async def _control(
             except _TaskSetupFailed as error:
                 return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
     detail = grade.detail or {}
+    nonempty_reply = (
+        isinstance(submission, Reply)
+        and isinstance(submission.event, TextMessage)
+        and bool(submission.event.content.strip())
+    )
+    constraint_gate = detail.get("gate") == "constraints" and nonempty_reply
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
         and "model" not in detail
-        and detail.get("gate") != "constraints"
+        and not constraint_gate
     ):
         return CheckResult(
             check=name,
