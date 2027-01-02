@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import tensorstore as ts
@@ -13,14 +14,29 @@ import tensorstore as ts
 # Physical layer order from the four model layouts. The last block is always MLA.
 BUDGETS = {512: (6, 10767), 768: (8, 30389), 1024: (12, 39210), 1280: (16, 20023)}
 THRESHOLD = 0.01
+NUM_EXPERTS = 384
+EXPERTS_PER_READ = 12
+PERCENTILES = (1, 10, 50, 90, 99)
+
+
+class Measurements(NamedTuple):
+    up: np.ndarray
+    down: np.ndarray
+    gains: np.ndarray
+
+
+class Tables(NamedTuple):
+    experts: list[dict]
+    layers: list[dict]
+    summary: dict
 
 
 def layer_order(depth: int) -> list[str]:
     return ["MLA" if (i + 1) % 4 == 0 or i == depth - 1 else "KDA" for i in range(depth)]
 
 
-def read_norms(base: dict, width: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Read a Zarr3/OCDBT checkpoint, reducing expert matrices in bounded slices."""
+def read_norms(base: dict, width: int) -> Measurements:
+    """Return incoming column norms, outgoing row norms and latent gains in model layer order."""
 
     def array(key: str) -> ts.TensorStore:
         store = {"driver": "ocdbt", "base": base, "path": key}
@@ -29,7 +45,7 @@ def read_norms(base: dict, width: int) -> tuple[np.ndarray, np.ndarray, np.ndarr
     depth, steps = BUDGETS[width]
     if int(array("step").read().result()) != steps:
         raise ValueError(f"Expected the D{width} endpoint at {steps} updates")
-    up = np.empty((depth, 384, 3 * width // 4), dtype=np.float64)
+    up = np.empty((depth, NUM_EXPERTS, 3 * width // 4), dtype=np.float64)
     down = np.empty_like(up)
     gains = np.empty((depth, width // 2), dtype=np.float64)
     for kind, stack in [("MLA", "stacked_blocks"), ("KDA", "kda_blocks")]:
@@ -42,15 +58,17 @@ def read_norms(base: dict, width: int) -> tuple[np.ndarray, np.ndarray, np.ndarr
         for name, dest in [("w_up", up), ("w_down", down)]:
             tensor = array(f"{root}/expert_mlp/{name}")
             dims = (width // 2, 3 * width // 4)
-            expected = (len(indices), 384, *(dims if name == "w_up" else dims[::-1]))
+            expected = (len(indices), NUM_EXPERTS, *(dims if name == "w_up" else dims[::-1]))
             if tensor.shape != expected:
                 raise ValueError(f"{name}: expected {expected}, got {tensor.shape}")
-            for j in range(0, 384, 12):
-                block = tensor[:, j : j + 12].read().result()
+            for j in range(0, NUM_EXPERTS, EXPERTS_PER_READ):
+                block = tensor[:, j : j + EXPERTS_PER_READ].read().result()
                 if name == "w_up":
                     block = block.swapaxes(-2, -1)
-                dest[indices, j : j + 12] = np.sqrt(np.einsum("...i,...i->...", block, block, dtype=np.float64))
-    return up, down, gains
+                dest[indices, j : j + EXPERTS_PER_READ] = np.sqrt(
+                    np.einsum("...i,...i->...", block, block, dtype=np.float64)
+                )
+    return Measurements(up=up, down=down, gains=gains)
 
 
 def statistics(up: np.ndarray, down: np.ndarray) -> dict:
@@ -64,15 +82,20 @@ def statistics(up: np.ndarray, down: np.ndarray) -> dict:
         "both": int(((up < THRESHOLD) & small).sum()),
     }
     for label, values in [("up", up), ("down", down)]:
-        for q, v in zip((1, 10, 50, 90, 99), np.percentile(values, [1, 10, 50, 90, 99]), strict=True):
+        for q, v in zip(PERCENTILES, np.percentile(values, PERCENTILES), strict=True):
             row[f"{label}_p{q}"] = float(v)
     return row
 
 
-def summarize(width: int, arm: str, up: np.ndarray, down: np.ndarray, gains: np.ndarray) -> tuple[list, list, dict]:
+def summarize(width: int, arm: str, measurements: Measurements) -> Tables:
     """Return per-expert, per-layer and pooled statistics without averaging percentages."""
     depth, steps = BUDGETS[width]
-    if up.shape != down.shape or down.shape != (depth, 384, 3 * width // 4) or gains.shape != (depth, width // 2):
+    up, down, gains = measurements
+    if (
+        up.shape != down.shape
+        or down.shape != (depth, NUM_EXPERTS, 3 * width // 4)
+        or gains.shape != (depth, width // 2)
+    ):
         raise ValueError("Unexpected expert or gain dimensions")
     if not all(np.isfinite(x).all() for x in (up, down, gains)):
         raise ValueError("Nonfinite checkpoint measurements")
@@ -98,22 +121,22 @@ def summarize(width: int, arm: str, up: np.ndarray, down: np.ndarray, gains: np.
                 "expert_max": fractions.max(),
             }
         )
-        for j in range(384):
+        for j in range(NUM_EXPERTS):
             experts.append({**key, "expert": j, **statistics(up[i, j], down[i, j])})
-    return (
-        experts,
-        layers,
-        {**run, **statistics(up, down), "first_gain_relative": relative[0], "min_gain_relative": relative.min()},
+    return Tables(
+        experts=experts,
+        layers=layers,
+        summary={**run, **statistics(up, down), "first_gain_relative": relative[0], "min_gain_relative": relative.min()},
     )
 
 
-def write_tables(output: Path, rows: list[tuple[list, list, dict]]) -> None:
+def write_tables(output: Path, rows: list[Tables]) -> None:
     """Write one table for each aggregation level."""
     output.mkdir(parents=True, exist_ok=True)
     for name, table in [
-        ("experts", [r for e, _, _ in rows for r in e]),
-        ("layers", [r for _, l, _ in rows for r in l]),
-        ("summary", [s for _, _, s in rows]),
+        ("experts", [r for t in rows for r in t.experts]),
+        ("layers", [r for t in rows for r in t.layers]),
+        ("summary", [t.summary for t in rows]),
     ]:
         with (output / f"{name}.csv").open("w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=list(table[0]))
@@ -129,7 +152,7 @@ def main():
     rows = []
     for width, bases in json.loads(args.manifest.read_text()).items():
         for arm in ("M", "Pinned M"):
-            rows.append(summarize(int(width), arm, *read_norms(bases[arm], int(width))))
+            rows.append(summarize(int(width), arm, read_norms(bases[arm], int(width))))
     write_tables(args.output, rows)
 
 
