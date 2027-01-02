@@ -60,8 +60,26 @@ from taskforge.resources.judge import JudgeEngine
 from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
 from taskforge.resources.verifier import RoundVerifier
-from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.resources.web import KeylessWeb, ParallelWeb, WebBackend, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.rules import default_review
+
+
+@dataclass(frozen=True, slots=True)
+class ParallelWebConfig:
+    """Credentials for Parallel's web search and extraction API."""
+
+    api_key: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class KeylessWebConfig:
+    """Service endpoints for Marin's keyless web search and fetch gateways."""
+
+    search_url: str = field(repr=False)
+    fetch_url: str = field(repr=False)
+
+
+WebBackendConfig = ParallelWebConfig | KeylessWebConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,7 +311,7 @@ def provider_policy(policy: Policy) -> Policy:
 
 @asynccontextmanager
 async def runtime(
-    policy: Policy, arm: str, source: EndpointSource, parallel_api_key: str
+    policy: Policy, arm: str, source: EndpointSource, web_config: WebBackendConfig
 ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
     policy = provider_policy(policy)
     declared = load_policy(Path(__file__).parent / "policy/defaults")
@@ -304,6 +322,13 @@ async def runtime(
         policy.setting("provider.unavailable_wait", float),
         DEFAULT_RETRY_MAX_ELAPSED,
     )
+    web_identity = policy.setting("web.identity", str)
+    if isinstance(web_config, KeylessWebConfig):
+        if not web_config.search_url or not web_config.fetch_url:
+            raise ValueError("Keyless web backend requires explicit search_url and fetch_url")
+        logging.info("WEB backend=%s identity=%s", WebBackend.KEYLESS.value, web_identity)
+    else:
+        logging.info("WEB backend=%s", WebBackend.PARALLEL.value)
     provider_fields = {
         key.removeprefix("provider."): value
         for key, value in policy.entries.items()
@@ -318,7 +343,6 @@ async def runtime(
             Backend.SHELLSIM: {"output": policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024},
         },
     )
-    headers = {"x-api-key": parallel_api_key}
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
         roles = (
@@ -341,11 +365,26 @@ async def runtime(
                 provider.backoff_maximum,
                 provider.backoff_factor,
             )
-        http = await owned.enter_async_context(
-            httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
-        )
+        web: WebClient
+        if isinstance(web_config, ParallelWebConfig):
+            http = await owned.enter_async_context(
+                httpx.AsyncClient(
+                    base_url="https://api.parallel.ai/v1/",
+                    headers={"x-api-key": web_config.api_key},
+                    timeout=60,
+                )
+            )
+            web = ParallelWeb(http)
+        else:
+            http = await owned.enter_async_context(httpx.AsyncClient(timeout=60, trust_env=False))
+            web = KeylessWeb(
+                http,
+                search_url=web_config.search_url,
+                fetch_url=web_config.fetch_url,
+                identity=web_identity,
+            )
         machines = await owned.enter_async_context(deployment.context())
-        resources = build_resources(policy, clients, machines, ParallelWeb(http))
+        resources = build_resources(policy, clients, machines, web)
         if resources.verifiers is not None:
             owned.push_async_callback(resources.verifiers.shutdown)
         yield build_config(policy, arm, machines), resources

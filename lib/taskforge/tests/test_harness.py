@@ -68,7 +68,7 @@ from taskforge.resources.env import (
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.inference import FakeInference
 from taskforge.resources.rollouts import Engine
-from taskforge.resources.web import FakeWeb, ParallelWeb, WebFetch, WebSearch, fetch, search
+from taskforge.resources.web import FakeWeb, KeylessWeb, ParallelWeb, WebFetch, WebSearch, fetch, search
 from taskforge.stages.author import install_env
 
 pytestmark = pytest.mark.asyncio
@@ -167,6 +167,77 @@ async def test_web_transport_and_replay_cache_http_results() -> None:
     ]
     assert json.loads(requests[0].content)["search_queries"] == ["query"]
     assert replay_web.requests == []
+
+
+async def test_keyless_web_replay_token_hygiene_and_error_envelopes() -> None:
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if request.url.path.endswith("/v1/search"):
+            body = json.loads(request.content)
+            if body["query"] == "cooldown":
+                return httpx.Response(
+                    503,
+                    json={"error": "no_engine_available", "message": "all in cooldown", "retry_after_ms": 5000},
+                )
+            if body["query"] == "proxy-502":
+                return httpx.Response(502, text="<html>Bad Gateway</html>")
+            if body["query"] == "expired":
+                return httpx.Response(401, text="Unauthorized")
+            return httpx.Response(200, json={"results": [{"title": "Hit", "url": "https://example.org"}]})
+        return httpx.Response(
+            422,
+            json={"error": "robots_disallowed", "message": "disallowed", "retry_after_ms": 0},
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        web_a = KeylessWeb(
+            client,
+            search_url="https://iris.oa.dev/proxy/t/cluster=cw-rno2a/iris_ket_tokenA/websearch",
+            fetch_url="https://iris.oa.dev/proxy/t/cluster=cw-rno2a/iris_ket_tokenA/webfetch",
+            identity="keyless-v1",
+        )
+        web_b = KeylessWeb(
+            client,
+            search_url="https://iris.oa.dev/proxy/t/cluster=cw-rno2a/iris_ket_tokenB/websearch",
+            fetch_url="https://iris.oa.dev/proxy/t/cluster=cw-rno2a/iris_ket_tokenB/webfetch",
+            identity="keyless-v1",
+        )
+        # Re-minting tokens must not change replay fingerprint or leak into repr.
+        assert web_a.fingerprint() == web_b.fingerprint()
+        assert "iris_ket_tokenA" not in repr(web_a)
+
+        log = EventLog()
+        ctx = Context(log=log)
+        ctx.resource(web_a, web_a.fingerprint)
+        ctx.handle(WebSearch, partial(search, notify=ctx.emit), uses=(web_a,))
+        ctx.handle(WebFetch, partial(fetch, notify=ctx.emit), uses=(web_a,))
+
+        ok = json.loads(await ctx.emit(WebSearch("hello")))
+        assert ok["results"][0]["title"] == "Hit"
+
+        # Structured 503 and 422 envelopes return directly as tool results without Transient/Restart.
+        cd = json.loads(await ctx.emit(WebSearch("cooldown")))
+        assert cd["error"] == "no_engine_available"
+        rob = json.loads(await ctx.emit(WebFetch("https://example.org/private")))
+        assert rob["error"] == "robots_disallowed"
+        await ctx.drain()
+
+        # Non-envelope 502 raises Transient; 401 raises Hold.
+        with pytest.raises(Transient):
+            await web_a.search("proxy-502")
+        with pytest.raises(Hold):
+            await web_a.search("expired")
+
+        # Replay with a new token makes zero network calls.
+        calls_before = len(calls)
+        replay = Context(log=EventLog(replay_from=log.records))
+        replay.resource(web_b, web_b.fingerprint)
+        replay.handle(WebSearch, partial(search, notify=replay.emit), uses=(web_b,))
+        assert json.loads(await replay.emit(WebSearch("hello"))) == ok
+        await replay.drain()
+        assert len(calls) == calls_before
 
 
 async def test_grade_uses_current_draft_and_report_snapshots_candidate_files() -> None:

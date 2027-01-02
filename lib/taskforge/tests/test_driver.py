@@ -170,7 +170,7 @@ async def test_iris_runtime_checks_its_deployment_without_probing_host(
     monkeypatch.setattr(httpx.AsyncClient, "send", unexpected)
     policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     source = wiring.endpoint_source("http://fake/v1", None, "fake", "glm-5.3", policy.setting("provider.pool", str))
-    async with wiring.runtime(policy, "S", source, "fake") as (_, resources):
+    async with wiring.runtime(policy, "S", source, wiring.ParallelWebConfig(api_key="fake")) as (_, resources):
         resources.machines.check(MachineSpec(RegistryImage(GRADER_BASE_IMAGE)))
         resources.machines.check(MachineSpec(PackageSpec()))
         with pytest.raises(UnsupportedMachineSpec):
