@@ -13,12 +13,14 @@ import pytest
 from haliax.nn.scan import ScanCheckpointPolicy
 from jax.sharding import AxisType, Mesh
 
+from levanter.data.text.examples import LmExample
+from levanter.grad_accum import microbatched_arrays
 from levanter.grug.attention import AttentionMask as RawAttentionMask
-from levanter.layers.attention import AttentionBackend, AttentionMask
+from levanter.layers.attention import AttentionBackend
 from levanter.layers.scan_checkpoint import ScanCheckpointPolicy as RawScanCheckpointPolicy
 from levanter.models.llama import LlamaConfig, LlamaLMHeadModel
 from levanter.models.llama_native import NativeLlamaAttention, NativeLlamaConfig, NativeLlamaSharding
-from levanter.models.lm_model import LmExample
+from levanter.utils.types import LossAux
 
 
 pytestmark = pytest.mark.tpu
@@ -98,11 +100,11 @@ def _assert_named_native_loss_and_gradients(
         gradient_checkpointing=raw_checkpointing,
         upcast_attn=upcast_attn,
     )
-    Vocab, Batch, Pos = hax.Axis("vocab", 32), hax.Axis("batch", 2), config.max_Pos
-    tokens = hax.named((jnp.arange(16).reshape(2, 8) * 3) % 32, (Batch, Pos))
-    segments = hax.named(jnp.array([[0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 1, 1, 1, 2, 2, 2]]), (Batch, Pos))
-    weights = hax.named(jnp.ones((2, 8)).at[:, -1].set(0).at[0, 2].set(0.5), (Batch, Pos))
-    example = LmExample(tokens, weights, AttentionMask.causal().with_segment_ids(segments))
+    Vocab = hax.Axis("vocab", 32)
+    tokens = (jnp.arange(16).reshape(2, 8) * 3) % 32
+    segments = jnp.array([[0, 0, 0, 0, 1, 1, 1, 1], [0, 0, 1, 1, 1, 2, 2, 2]])
+    weights = jnp.ones((2, 8)).at[:, -1].set(0).at[0, 2].set(0.5)
+    example = LmExample(tokens, weights, RawAttentionMask.causal().with_segment_ids(segments))
     mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
     with jax.set_mesh(mesh), hax.axis_mapping({}):
         named = LlamaLMHeadModel.init(Vocab, config, key=jax.random.PRNGKey(0))
@@ -111,19 +113,18 @@ def _assert_named_native_loss_and_gradients(
         for name, value in native.to_state_dict().items():
             np.testing.assert_array_equal(value, source[name].reshape(value.shape))
         policy = jmp.Policy(param_dtype=jnp.float32, compute_dtype=compute_dtype, output_dtype=jnp.float32)
-        raw_mask = RawAttentionMask.causal().with_segment_ids(segments.array)
         # Preserve the BF16 rounding stages used by the training runtime.
         compiler_options = {"xla_allow_excess_precision": False}
 
         @eqx.filter_jit(compiler_options=compiler_options)
         @eqx.filter_value_and_grad
         def named_loss(model):
-            return policy.cast_to_compute(model).compute_next_token_loss(example).scalar()
+            return policy.cast_to_compute(model).compute_next_token_loss(example)
 
         @eqx.filter_jit(compiler_options=compiler_options)
         @eqx.filter_value_and_grad
         def native_loss(model):
-            return policy.cast_to_compute(model).next_token_loss(tokens.array, weights.array, mask=raw_mask)
+            return policy.cast_to_compute(model).next_token_loss(tokens, weights, mask=example.attn_mask)
 
         reference_loss, reference_grad = named_loss(named)
         actual_loss, actual_grad = native_loss(native)
@@ -134,3 +135,29 @@ def _assert_named_native_loss_and_gradients(
             np.testing.assert_allclose(
                 value, gradients[0][name].reshape(value.shape), atol=1e-5, rtol=1e-5, err_msg=name
             )
+
+
+def test_native_single_example_microbatches_match_weighted_batch_on_unit_data_axis():
+    mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
+    layout = NativeLlamaSharding(batch_axes=("data",))
+    config = NativeLlamaConfig(
+        vocab_size=32, hidden_dim=16, intermediate_dim=24, num_layers=1, num_heads=4, num_kv_heads=2
+    )
+    with jax.set_mesh(mesh), jax.default_matmul_precision("highest"):
+        model = config.build(key=jax.random.key(0), sharding=layout)
+        tokens = jax.sharding.reshard(jnp.array([[1, 5, 7, 3], [2, 9, 4, 1]]), layout.tokens)
+        batch = jax.vmap(lambda row: LmExample.causal(row, ignore_id=1))(tokens)
+
+        @eqx.filter_value_and_grad
+        def loss(model, batch):
+            return model.next_token_loss(batch.tokens, batch.loss_weight, mask=batch.attn_mask)
+
+        def evaluate(batch):
+            value, grads = loss(model, batch)
+            return (value, LossAux({}, batch.loss_weight.sum())), grads
+
+        (expected_loss, _), expected_grads = evaluate(batch)
+        (actual_loss, _), actual_grads = microbatched_arrays(evaluate, microbatch_size=1)(batch)
+        np.testing.assert_allclose(actual_loss, expected_loss, rtol=1e-5, atol=1e-5)
+        for actual, expected in zip(jax.tree.leaves(actual_grads), jax.tree.leaves(expected_grads), strict=True):
+            np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)

@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from typing import Any, Generic, Mapping, Optional, Protocol, Type, TypeVar, cast
 
 import draccus
+from draccus.parsers.decoding import decode_dataclass
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import haliax.nn as hnn
 from haliax.jax_utils import maybe_rng_split
@@ -18,6 +20,8 @@ from typing_extensions import Self
 import haliax as hax
 from haliax import Axis, NamedArray, NamedOrNumeric
 
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import named_lm_inputs
 from levanter.layers.attention import AttentionMask
 from levanter.metrics import Metric
 from levanter.models.loss import maybe_fused_next_token_loss
@@ -25,6 +29,16 @@ from levanter.models.loss import maybe_fused_next_token_loss
 
 LmConfigT = TypeVar("LmConfigT", bound="LmConfig")
 LmT = TypeVar("LmT", bound="LmHeadModel")
+
+
+def _decode_scan_policy(policy: str | dict | bool):
+    if isinstance(policy, dict):
+        return decode_dataclass(hax.ScanCheckpointPolicy, policy)
+    return hax.ScanCheckpointPolicy.from_bool_or_str(policy)
+
+
+draccus.decode.register(hax.ScanCheckpointPolicy, _decode_scan_policy)
+draccus.encode.register(hax.ScanCheckpointPolicy, lambda policy: policy)
 
 
 class SupportsResizeEmbeddings(Protocol):
@@ -58,117 +72,22 @@ def resize_embeddings_and_lm_head(
     return new_embeddings, new_lm_head
 
 
-class LmExample(eqx.Module):
-    tokens: hax.NamedArray
-    loss_weight: hax.NamedArray
-    attn_mask: AttentionMask | NamedArray = AttentionMask.causal()
-
-    @staticmethod
-    def causal(
-        tokens: hax.NamedArray,
-        *,
-        loss_weight: Optional[hax.NamedArray] = None,
-        ignore_id: Optional[int] = None,
-        eos_id: Optional[int] = None,
-        segment_ids: Optional[hax.NamedArray] = None,
-        sliding_window: int | None = None,
-        block_cross_document_attention: bool = True,
-    ) -> "LmExample":
-        if tokens.ndim != 1:
-            raise ValueError("tokens must be a 1D array")
-
-        if not jnp.issubdtype(tokens.dtype, jnp.integer):
-            raise ValueError("tokens must be an integer array")
-
-        Pos = tokens.axes[0]
-
-        causal_loss_mask = LmExample.causal_loss_mask(Pos)
-
-        if loss_weight is not None:
-            dtype = jnp.result_type(loss_weight.dtype, jnp.float32)
-            loss_weight = loss_weight.astype(dtype) * causal_loss_mask.astype(dtype)
-        else:
-            dtype = jnp.float32
-            loss_weight = causal_loss_mask.astype(dtype)
-
-        if ignore_id is not None:
-            # we don't compute loss for any tokens matching the ignore index
-            ignore_mask = hax.roll(tokens, -1, Pos) != ignore_id
-            ignore_mask = ignore_mask.astype(loss_weight.dtype)
-            loss_weight = loss_weight * ignore_mask
-
-        loss_weight = loss_weight.astype(dtype)
-
-        attn_mask = AttentionMask.causal(sliding_window=sliding_window)
-
-        if block_cross_document_attention:
-            if eos_id is not None and segment_ids is None:
-                # the next token after an eos token is in a new segment
-                eos_mask = hax.roll(tokens, 1, Pos) == eos_id
-                # first token is always in segment 0
-                eos_mask = eos_mask.at[Pos, 0].set(False).astype(jnp.int32)
-                segment_ids = hax.cumsum(eos_mask, axis=Pos)
-                attn_mask = attn_mask.with_segment_ids(segment_ids)
-            elif segment_ids is not None:
-                attn_mask = attn_mask.with_segment_ids(segment_ids)
-
-        return LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
-
-    @staticmethod
-    def from_prompt_and_completion(
-        Pos,
-        tokens: hax.NamedArray,
-        prompt_length: NamedOrNumeric,
-        *,
-        ignore_id: Optional[int] = None,
-        all_causal: bool = True,
-        sliding_window: int | None = None,
-    ) -> "LmExample":
-        if all_causal:
-            attn_mask = AttentionMask.causal(sliding_window=sliding_window)
-        else:
-            # causal just for the completion part. We don't have a special structured mask for this, so we just
-            raise NotImplementedError("Not implemented yet")
-
-        # mask out the prompt tokens
-        loss_weight = LmExample.causal_loss_mask(Pos, prompt_length=prompt_length).astype(jnp.float32)
-
-        if ignore_id is not None:
-            # we don't compute loss for any tokens matching the ignore index
-            ignore_mask = hax.roll(tokens, -1, Pos) != ignore_id
-            loss_weight = loss_weight * ignore_mask.astype(loss_weight.dtype)
-
-        return LmExample(tokens=tokens, loss_weight=loss_weight, attn_mask=attn_mask)
-
-    @staticmethod
-    def causal_loss_mask(Pos: Axis, prompt_length: Optional[int] = None) -> NamedArray:
-        loss_weight = hax.logical_not(hax.nn.one_hot(-1, Pos, dtype=jnp.bool_))
-
-        if prompt_length is not None:
-            # don't predict the prompt tokens
-            prompt_mask = hax.arange(Pos) >= prompt_length - 1
-            loss_weight = hax.logical_and(loss_weight, prompt_mask)
-
-        return loss_weight
-
-
 @dataclass(frozen=True)
 class ModelPlacement:
     """Framework mappings available to a model under the active device mesh."""
 
     parameter_mapping: ResourceMapping
     compute_mapping: ResourceMapping
-    batch_axis_name: str = "batch"
 
     @property
     def batch_axes(self):
-        return self.compute_mapping.get(self.batch_axis_name, self.compute_mapping.get("batch"))
+        return self.compute_mapping.get("batch")
 
     def evaluation_mapping(self, mesh) -> ResourceMapping:
         """Remove unit mesh axes from the batch placement used by named evaluation."""
         batch = self.batch_axes
         axes = (batch,) if isinstance(batch, str) else batch or ()
-        return {**self.compute_mapping, self.batch_axis_name: tuple(axis for axis in axes if mesh.shape[axis] > 1)}
+        return {**self.compute_mapping, "batch": tuple(axis for axis in axes if mesh.shape[axis] > 1)}
 
 
 # TODO: for some reason, pyrefly doesn't like the discover_packages_path argument?
@@ -268,6 +187,11 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         pass
 
     @property
+    def inference_cache_axis_resources(self) -> ResourceMapping:
+        """Return model-required overrides for the inference cache's named axes."""
+        return {}
+
+    @property
     def Pos(self) -> Axis:
         return self.config.max_Pos
 
@@ -359,27 +283,30 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
     def vocab_size(self) -> int:
         return self.Vocab.size
 
+    def evaluation_logits(self, example: LmExample) -> NamedArray:
+        """Project the hidden states for evaluation, discarding auxiliary MoE losses."""
+        tokens, mask = named_lm_inputs(example, self.Pos)
+        hidden, _ = split_activations(self.activations(tokens, key=None, attn_mask=mask))
+        return hax.dot(hidden, self.get_lm_head(), axis=self.Embed)
+
     def compute_next_token_loss(
         self,
         example: LmExample,
         *,
+        batch_axis: str = "batch",
         key=None,
         reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
         reduction_axis: Optional[hax.AxisSelection] = None,
         logsumexp_weight: Optional[float] = None,
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
-    ) -> jnp.ndarray | NamedArray:
-        """
-        Compute next-token cross-entropy for a language modeling example.
-
-        If `reduction` is not None, the loss is reduced across `reduction_axis` (`None` means all axes).
-        If `reduction` is None, the loss is returned unreduced as a `NamedArray` with axes
-        (*batch axes, sequence_length).
-        """
+    ) -> jnp.ndarray:
+        """Compute weighted next-token losses, reducing over the requested axes."""
+        tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
         return self._loss_from_activations(
-            example,
-            self.activations(example.tokens, example.attn_mask, key=key),
+            tokens,
+            example.loss_weight,
+            self.activations(tokens, mask, key=key),
             reduction=reduction,
             reduction_axis=reduction_axis,
             logsumexp_weight=logsumexp_weight,
@@ -389,13 +316,14 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
 
     def next_token_loss_and_metrics(
         self, example: LmExample, *, key=None, **kwargs
-    ) -> tuple[jnp.ndarray | NamedArray, dict[str, Metric]]:
+    ) -> tuple[jnp.ndarray, dict[str, Metric]]:
         """Compute the training loss and any metrics returned by its forward pass."""
         return self.compute_next_token_loss(example, key=key, **kwargs), {}
 
     def _loss_from_activations(
         self,
-        example: LmExample,
+        tokens: NamedArray,
+        weights: jax.Array,
         activations: NamedArray | tuple[NamedArray, NamedOrNumeric],
         *,
         reduction: Optional[hax.ReductionFunction] = cast(Optional[hax.ReductionFunction], hax.mean),
@@ -403,7 +331,7 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         logsumexp_weight: Optional[float] = None,
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
-    ) -> jnp.ndarray | NamedArray:
+    ) -> jnp.ndarray:
         activations, aux_loss = split_activations(activations)
         loss = maybe_fused_next_token_loss(
             self.Pos,
@@ -411,8 +339,8 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             self.Vocab,
             activations,
             self.get_lm_head(),
-            example.tokens,
-            loss_weight=example.loss_weight,
+            tokens,
+            loss_weight=hax.named(weights, tokens.axes),
             reduction=reduction,
             reduction_axis=reduction_axis,
             logsumexp_weight=logsumexp_weight,
@@ -420,4 +348,4 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             logit_soft_cap=logit_soft_cap,
         )
 
-        return loss + aux_loss
+        return (loss + aux_loss).array

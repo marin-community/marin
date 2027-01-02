@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+import json
 
 import equinox as eqx
 import haliax as hax
@@ -10,22 +11,24 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import optax
-from jax.sharding import AxisType, Mesh, PartitionSpec as P
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
-from levanter.layers.attention import AttentionBackend, AttentionMask
+from levanter.layers.attention import AttentionBackend
+from levanter.layers.rotary import DefaultRotaryEmbeddingsConfig
+from levanter.main.model_init import prepare_model_init_context
 from levanter.models.llama import LlamaConfig, LlamaLMHeadModel
 from levanter.models.llama_native_lm import NativeLlamaLmConfig
 from levanter.checkpoint import CheckpointerConfig, discover_latest_checkpoint
 from levanter.data.dataset import ListAsyncDataset
-from levanter.data.text.examples import GrugLmExample, named_lm_example_from_grug
-from levanter.eval import TaggedEvaluator
+from levanter.data.text.examples import LmExample
+from levanter.data.text.named_examples import named_lm_inputs
+from levanter.eval import TaggedEvaluator, lm_eval_loss
+from levanter.testing.devices import use_test_devices
 from levanter.model_loading import load_hf_checkpoint, load_levanter_checkpoint
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
-from levanter.models.loss import next_token_ids
 from levanter.trainer import ExplicitTrainingLayout, Trainer, TrainerConfig
 from levanter.tracker import NoopTracker, current_tracker
 from levanter.utils.mesh import MeshConfig
-from levanter.models.lm_model import LmExample
 
 
 pytestmark = pytest.mark.tpu
@@ -50,22 +53,22 @@ def test_native_keyed_rematerialized_gqa_raw_and_public_match_named_values_and_g
     mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
     with jax.set_mesh(mesh), hax.axis_mapping({}):
         tokens = jnp.array([[3, 13, 27, 6, 1, 19], [4, 1, 9, 25, 3, 17]], dtype=jnp.int32)
-        raw_example = jax.vmap(lambda row: GrugLmExample.causal(row, eos_id=1))(tokens)
-        example = named_lm_example_from_grug(raw_example, Pos, batch_axis=Batch)
+        raw_example = jax.vmap(lambda row: LmExample.causal(row, eos_id=1))(tokens)
+        named_tokens, mask = named_lm_inputs(raw_example, Pos, batch_axis=Batch)
         named = LlamaLMHeadModel.init(Vocab, config, key=jax.random.PRNGKey(127))
         source = named.to_state_dict()
         native = native_config.build(Vocab, key=jax.random.PRNGKey(131)).from_state_dict(source)
         for name, value in native.to_state_dict().items():
             np.testing.assert_array_equal(value, source[name].reshape(value.shape))
         forward_key = jax.random.PRNGKey(137)
-        named_logits = eqx.filter_jit(lambda model: model(example.tokens, example.attn_mask, key=forward_key))(named)
-        native_logits = eqx.filter_jit(lambda model: model(example.tokens, example.attn_mask, key=forward_key))(native)
+        named_logits = eqx.filter_jit(lambda model: model(named_tokens, mask, key=forward_key))(named)
+        native_logits = eqx.filter_jit(lambda model: model(named_tokens, mask, key=forward_key))(native)
         raw_logits = eqx.filter_jit(lambda model: model(tokens, raw_example.attn_mask, key=forward_key))(native.native)
         np.testing.assert_allclose(native_logits.array, named_logits.array, atol=1e-5, rtol=1e-4)
         np.testing.assert_allclose(raw_logits, named_logits.array, atol=1e-5, rtol=1e-4)
 
         def public_loss(model):
-            return model.compute_next_token_loss(example, key=forward_key, logsumexp_weight=0.0).scalar()
+            return model.compute_next_token_loss(raw_example, key=forward_key, logsumexp_weight=0.0)
 
         def raw_loss(model):
             return model.next_token_loss(
@@ -87,6 +90,45 @@ def test_native_keyed_rematerialized_gqa_raw_and_public_match_named_values_and_g
                 np.testing.assert_allclose(
                     value, reference_gradients[name].reshape(value.shape), atol=1e-5, rtol=1e-4, err_msg=name
                 )
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize("mapping", [{"batch": ("replica_dcn", "replica", "data")}, {"batch": ()}])
+def test_native_tagged_eval_applies_fractional_weights_once(mapping):
+    config = NativeLlamaLmConfig(
+        hidden_dim=16,
+        intermediate_dim=24,
+        num_layers=1,
+        num_heads=4,
+        num_kv_heads=2,
+        max_seq_len=4,
+        gradient_checkpointing=False,
+        attn_backend=AttentionBackend.VANILLA,
+    )
+    batch_size = 4
+    with use_test_devices(4) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 1, 2, 2),
+            ("replica_dcn", "replica", "data", "model"),
+            axis_types=(AxisType.Explicit,) * 4,
+        )
+        with jax.set_mesh(mesh), hax.axis_mapping(mapping), current_tracker(NoopTracker()):
+            model = config.build(hax.Axis("vocab", 16), key=jax.random.PRNGKey(42))
+            examples = [
+                LmExample.causal((jnp.arange(4) + i) % 5, loss_weight=jnp.array([0.25, 0.75, 1.0, 0.0]))
+                for i in range(batch_size)
+            ]
+            batch = jax.tree.map(lambda *rows: jnp.stack(rows), *examples)
+            expected = eqx.filter_jit(lambda m, b: m.compute_next_token_loss(b))(model, batch)
+            evaluator = TaggedEvaluator(
+                batch_size,
+                [(ListAsyncDataset(examples), ["held"])],
+                lambda m, b: lm_eval_loss(m, b, mp=None),
+                tokenizer=llama3_style_chat_tokenizer(),
+                batch_sharding=NamedSharding(mesh, P(mapping["batch"])),
+            )
+            result = evaluator.evaluate(model)
+            np.testing.assert_allclose(result.micro_avg_loss, expected, rtol=1e-5)
 
 
 def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_state(tmp_path):
@@ -131,29 +173,23 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
     examples = []
     with jax.set_mesh(mesh), hax.axis_mapping({}):
         for row in range(4):
-            tokens = hax.named((jnp.arange(8) + row * 3) % 19, config.max_Pos)
-            weight = hax.named(jnp.ones(8).at[-1].set(0), config.max_Pos)
-            segments = hax.named(jnp.array([0, 0, 0, 0, 1, 1, 1, 1]), config.max_Pos)
-            examples.append(LmExample(tokens, weight, AttentionMask.causal().with_segment_ids(segments)))
+            tokens = (jnp.arange(8) + row * 3) % 19
+            segments = jnp.array([0, 0, 0, 0, 1, 1, 1, 1])
+            examples.append(LmExample.causal(tokens, segment_ids=segments))
     dataset = ListAsyncDataset(examples)
 
     def loss(model, batch, *, key=None):
         return model.compute_next_token_loss(batch, key=key)
 
     def eval_loss(model, batch):
-        return (
-            model.compute_next_token_loss(batch, reduction=None, reduction_axis=()).array,
-            batch.loss_weight.array,
-            next_token_ids(model.Pos, batch.tokens).array,
-        )
+        return lm_eval_loss(model, batch, mp=None)
 
     evaluator = TaggedEvaluator(
-        hax.Axis("batch", 4),
+        4,
         [(dataset, ["held"])],
         eval_loss,
         tokenizer=None,
-        device_mesh=mesh,
-        axis_mapping={"batch": "data"},
+        batch_sharding=NamedSharding(mesh, P("data")),
         shuffle=False,
     )
     with (
@@ -233,6 +269,54 @@ def test_native_public_trainer_eval_step_checkpoint_resume_preserves_explicit_st
             assert actual.sharding == expected.sharding
             assert actual.dtype == expected.dtype
             np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-4)
+
+
+def test_native_local_hf_shards_roundtrip_preserves_gqa_rope_weights_and_loss(tmp_path, local_gpt2_marin_tokenizer):
+    tokenizer = local_gpt2_marin_tokenizer
+    config = NativeLlamaLmConfig(
+        reference_checkpoint=str(tmp_path / "no-reference-checkpoint"),
+        hidden_dim=16,
+        intermediate_dim=24,
+        num_layers=1,
+        num_heads=4,
+        num_kv_heads=2,
+        max_seq_len=8,
+        rope=DefaultRotaryEmbeddingsConfig(theta=10000, factor=2),
+        gradient_checkpointing=False,
+    )
+    mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
+    with jax.set_mesh(mesh), hax.axis_mapping({}):
+        context = prepare_model_init_context(
+            config, tokenizer=tokenizer, initialize_from_hf=False, use_hf_model_config=False
+        )
+        assert context.converter is not None
+        model = config.build(hax.Axis("vocab", len(tokenizer)), key=jax.random.PRNGKey(12))
+        tokens = jnp.arange(config.max_seq_len)[None, :]
+        segments = jnp.array([[0, 0, 0, 0, 1, 1, 1, 1]])
+        example = jax.vmap(LmExample.causal)(tokens, segment_ids=segments)
+        loss = eqx.filter_jit(lambda m: m.compute_next_token_loss(example))
+        expected_loss = loss(model)
+        converter = context.converter.for_export(reference_checkpoint=None)
+        converter.save_pretrained(model, str(tmp_path), max_shard_size=65536)
+        loaded = load_hf_checkpoint(
+            config,
+            str(tmp_path),
+            axis_mapping={},
+            tokenizer=tokenizer,
+            compute_dtype=jnp.float32,
+        )
+        expected, actual = model.to_state_dict(), loaded.to_state_dict()
+        assert actual.keys() == expected.keys()
+        for name, value in expected.items():
+            np.testing.assert_array_equal(actual[name], value)
+        np.testing.assert_array_equal(loss(loaded), expected_loss)
+    metadata = json.loads((tmp_path / "config.json").read_text())
+    assert metadata["num_key_value_heads"] == 2
+    assert metadata["rope_scaling"]["factor"] == 2
+    index = json.loads((tmp_path / "model.safetensors.index.json").read_text())
+    assert set(index["weight_map"]) == set(expected)
+    assert len(set(index["weight_map"].values())) > 1
+    assert (tmp_path / "tokenizer.json").is_file()
 
 
 @pytest.mark.multidevice

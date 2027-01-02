@@ -43,24 +43,8 @@ Sandbox jobs (`--container-profile sandbox`) receive no auto-minted storage cred
 
 Mint short-lived CoreWeave S3 credentials through `iris auth cw-s3-creds` (`lib/iris/src/iris/cli/auth.py`). The command prints standard AWS `credential_process` JSON (`Version`, `AccessKeyId`, `SecretAccessKey`, `Expiration`) to stdout and logs CLI status to stderr. Pass `--duration <seconds>` to set the lifetime (`0` uses the controller broker default of 43200s / 12h).
 
-For local `fsutil` or Python commands, write the short-lived pair to a private AWS
-credentials file outside your job secrets directory. This example removes it on exit.
-
-```bash
-(
-  set -e -o pipefail
-  AWS_SHARED_CREDENTIALS_FILE=$(mktemp "${TMPDIR:-/tmp}/marin-cw.XXXXXXXX")
-  export AWS_SHARED_CREDENTIALS_FILE AWS_PROFILE=coreweave
-  trap 'rm -f "$AWS_SHARED_CREDENTIALS_FILE"' EXIT
-  uv run iris --cluster=marin auth cw-s3-creds --duration 3600 \
-    | jq -er '"[coreweave]", "aws_access_key_id=\(.AccessKeyId)", "aws_secret_access_key=\(.SecretAccessKey)",
-        (select(.SessionToken) | "aws_session_token=\(.SessionToken)")' \
-    > "$AWS_SHARED_CREDENTIALS_FILE"
-  uv run fsutil ls s3://marin-us-east-02a/
-)
-```
-
-For the `aws` CLI or boto3, configure `credential_process` in `~/.aws/config`:
+For local `fsutil`, the AWS CLI, or boto3, add this profile to `~/.aws/config`.
+Replace `/path/to/marin` with your checkout path.
 
 ```ini
 [profile coreweave]
@@ -69,19 +53,27 @@ endpoint_url = https://cwobject.com
 region = US-EAST-02A
 ```
 
+Select the profile explicitly to let the SDK refresh credentials when needed.
+`fsutil` gives exported CoreWeave or AWS key pairs priority over the profile.
+
+```bash
+AWS_PROFILE=coreweave uv run fsutil ls s3://marin-us-east-02a/
+```
+
 Use `https://cwobject.com` from laptops. `http://cwlota.com` resolves only inside CoreWeave clusters.
 
 ## 4. What changed and troubleshooting
 
 ### Active regions and spoke targeting
 
-`marin` is a federation hub backed by three CoreWeave spokes. GCP TPU clusters in `hai-gcp-models` remain offline until a clean `iris-gcp` leaf is attached.
+`marin` is a federation hub backed by CoreWeave spokes. GCP TPU clusters in `hai-gcp-models` remain offline until a clean `iris-gcp` leaf is attached.
 
 | Peer (`--target-cluster`) | Region (`--region`) | Hardware | Primary bucket |
 | --- | --- | --- | --- |
 | `cw-us-east-02a` | `US-EAST-02A` | H100 8x + Genoa CPU | `s3://marin-us-east-02a` |
 | `cw-rno2a` | `RNO2A` | H100 8x + Turin CPU | `s3://marin-rno2a` |
 | `cw-us-east-08a` | `US-EAST-08A` | GB200 NVL72 + Emerald Rapids CPU | `s3://marin-us-east-02a` |
+| `cw-us-west-01a` | `US-WEST-01A` | H100 8x, burst capacity until about 2027-02-02 | `s3://marin-us-east-08a` |
 
 Pin a spoke with `--target-cluster <peer>` (for example `--target-cluster cw-rno2a`) or constrain placement with `--region <REGION>`.
 

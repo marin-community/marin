@@ -319,7 +319,7 @@ def _load_legacy_split_expert_checkpoint(checkpoint_path: str, model_cfg: Any):
     import jax.numpy as jnp  # noqa: PLC0415
     from haliax import Axis  # noqa: PLC0415
     from levanter.checkpoint import latest_checkpoint_path, load_checkpoint  # noqa: PLC0415
-    from levanter.utils.jax_utils import is_inexact_arrayish  # noqa: PLC0415
+    from levanter.gradients import is_inexact_arrayish  # noqa: PLC0415
 
     class LegacySplitMoEMLP(eqx.Module):
         router: jax.Array
@@ -380,7 +380,7 @@ def _export_backend(args: argparse.Namespace) -> None:
     import jax  # noqa: PLC0415
     from haliax import Axis  # noqa: PLC0415
     from haliax.partitioning import set_mesh  # noqa: PLC0415
-    from levanter.compat.hf_checkpoints import load_tokenizer  # noqa: PLC0415
+    from levanter.compat.hf_hub import load_tokenizer  # noqa: PLC0415
     from levanter.grug.sharding import compact_grug_mesh  # noqa: PLC0415
 
     class LegacySplitExpertExportModel(eqx.Module):
@@ -765,7 +765,7 @@ def _levanter_backend(args: argparse.Namespace) -> None:
 
     import haliax  # noqa: PLC0415
     from haliax.partitioning import set_mesh  # noqa: PLC0415
-    from levanter.compat.hf_checkpoints import load_tokenizer  # noqa: PLC0415
+    from levanter.compat.hf_hub import load_tokenizer  # noqa: PLC0415
     from levanter.grug.sharding import compact_grug_mesh  # noqa: PLC0415
 
     tokenizer = load_tokenizer(args.tokenizer_path)

@@ -28,11 +28,13 @@ process exit after a verdict has been written.
 | `math` | expression equality through math-verify |
 | `numeric` | numeric equality with explicit tolerances |
 | `exact` | normalized string equality |
-| `structure_closure` | continuation of a pinned prefix matching the first completed outer reference region |
+| `structure_closure` | continuation of a pinned prefix that matches the reference's outer region and adds nothing after it |
 | `json-schema` | JSON, YAML, or TOML checked against JSON Schema |
 | `xml-elements` | required XML elements and attributes |
 | `csv-columns` | required CSV header columns |
-| `ifeval` | deterministic instruction-following constraints |
+| `ifeval` | deterministic instruction-following constraints, scored all-or-nothing or by the share met |
+| `citation` | every required document part cited in an accepted marker form |
+| `format_regex` | at least `min_matches` answer lines matching a declared format pattern |
 | `reasoning-gym` | the named reasoning-gym scorer and entry |
 | `stdio` | program stdout over hidden cases |
 | `pytest` | pytest JSON report with required and protected tests |
@@ -43,8 +45,26 @@ process exit after a verdict has been written.
 | `cascade` | NeMo Cascade-2 terminal answers through its source scorer in `modes/cascade_scorers/` |
 | `litmus` | Nemotron litmus-bench answers through its source scorer in `modes/litmus_score.py` |
 
-`structure_closure` preserves trailing-output diagnostics separately from its first-region reward.
+`structure_closure` scores zero when output follows the first completed region; `trailing_content` and
+`success` in the details still report the region on its own.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
+
+A `citation` answer passes only when a marker cites every part number its needles require and
+nothing else fires. The accepted markers are `[ref:N]`, `[web:N]`, `[source:N]`, `[N]`, `{ref:N}`,
+`<ref:N>`, `<<N>>`, `(ref N)`, `(Part N)` and `[Part N]`: each is case-sensitive and each carries
+its part number. A citation-shaped token outside that set is a malformed marker, a marker past
+`part_count` — the last part the prompt offers — cites an invented part, and an unaccepted
+parenthesised number or bracketed prose is not a marker at all. A needle that is not an accepted
+marker, or one past `part_count`, is an invalid task rather than a zero.
+
+A `format_regex` answer passes when at least `min_matches` lines match one of its regular-expression
+`patterns`. A line matches when any pattern matches it; blank answers score zero. An empty or
+malformed pattern list, a pattern matching an empty line, and a nonpositive threshold are invalid
+tasks rather than silent passes.
+
+`verifyit.modes.ifeval_satisfiability.contradictory_constraints` reports the constraint sets no
+response can satisfy under the shared `ifeval` checks, so an importer can reject a row instead of
+shipping a task that always scores zero.
 
 `verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
 violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
@@ -119,6 +139,15 @@ compares already parsed floats directly with an explicit absolute tolerance; MMM
 `0.0` and JEEBench uses `0.01` to retain their source scoring rules.
 Literal components and expanded decimal powers are limited to 4096 digits before parsing.
 
+`sech_scale` replaces that binary verdict with continuous credit: a candidate earns
+`1/cosh(sech_scale * |candidate - expected| / |expected|)`, rounded to four decimal places, so a
+near miss scores below `1.0` instead of `0.0`. When `expected` is zero the ratio is undefined and
+the reward is `1/cosh(sech_scale * |candidate - expected|)` instead. The scaled error is computed
+from exact rational values, so a very large candidate or a very small reference neither overflows
+nor changes branch, and any scaled error past `40` scores exactly `0.0`. The option requires a
+finite positive scale; the numeric negative control then perturbs the reference by a relative error
+wide enough to round to zero.
+
 [`spec.py`](src/verifyit/spec.py) owns the frozen mode dataclasses plus `parse_spec` and
 `render_spec`. Spec paths are relative to the directory containing `verifier.toml`. `grade.py`
 owns dispatch, output handling, verdict writing, and the CLI. Executable graders live in
@@ -171,8 +200,9 @@ markers, and decides when a completed attempt can be scored.
 `candidate_spec(mode, parameters)` builds and validates the specification of an in-process mode
 from a JSON table. `grade_candidate(spec, candidate, resources)` scores an answer the caller
 already extracted, with no filesystem or harness operations. `IN_PROCESS_MODES` lists the modes it
-accepts: `unsolvable`, `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`, `csv-columns`,
-`structured_exact`, `structure_closure`, `reasoning_markup` and `predicted_action`. Text modes take a string, `structured_exact` takes a
+accepts: `unsolvable`, `exact`, `numeric`, `mcq`, `math`, `ifeval`, `citation`, `format_regex`,
+`json-schema`, `xml-elements`, `csv-columns`, `structured_exact`, `structure_closure`,
+`reasoning_markup` and `predicted_action`. Text modes take a string, `structured_exact` takes a
 decoded JSON value, `predicted_action` takes a tuple of `FunctionCall`, and `reasoning_markup`
 takes a `ReasoningReply` of the reply text and its stop reason. A file the specification
 names, such as the `json-schema` schema, comes from `resources`, keyed by its path relative to the
@@ -321,5 +351,7 @@ A `ScriptSpec` runs an ordinary grading script. The script may compose VerifyIT 
 `StructuredExactSpec` compares acquired JSON values through `grade_structured_exact_candidate`.
 Its TOML reference is encoded as a JSON string so null and nested JSON types survive
 `render_spec` and `parse_spec`; JSON tables keep decoded values. Its `numeric_types`
-defaults to `"value"`; set `"strict"` to distinguish integers from floats. Structured and predicted-action
+defaults to `"value"`; set `"strict"` to distinguish integers from floats. Its `token_spelling_keys`
+defaults to empty, comparing every string literally; name members to compare their strings as
+letter and number runs, so two spellings that differ only in separators match. Structured and predicted-action
 candidate JSON rejects duplicate object keys.
