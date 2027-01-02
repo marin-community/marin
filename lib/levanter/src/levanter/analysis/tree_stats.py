@@ -3,6 +3,7 @@
 
 from typing import Any, cast
 
+import equinox as eqx
 import jax
 import optax
 
@@ -10,6 +11,17 @@ from levanter.gradients import is_arrayish
 from levanter.layers.stacked import LayerStack
 from levanter.tracker.histogram import SummaryStats
 from levanter.utils import tree_utils
+
+
+def _histogram(leaf) -> SummaryStats:
+    if eqx.is_array(leaf):
+        return SummaryStats.from_array(leaf)
+
+    from levanter.utils.named_sharding import named_array_and_spec  # noqa: PLC0415 - optional model layout
+
+    # Auto mesh axes disappear from the traced array type. Recover them before counting local tiles.
+    array, spec = named_array_and_spec(leaf)
+    return SummaryStats.from_sharded_array(array, spec=spec)
 
 
 def _stacked_leaves(stacked: Any) -> list[tuple[str, Any]]:
@@ -89,8 +101,7 @@ def summary_statistics_for_tree(
 
                 if include_histogram:
                     with jax.named_scope(f"histogram({prefix}/{key_path})"):
-                        (array,) = jax.tree.leaves(g)
-                        hists[key_path] = SummaryStats.from_array(array)
+                        hists[key_path] = _histogram(g)
 
         return norms, hists
 

@@ -173,6 +173,11 @@ def sharded_tree_size(
     return sum(jax.tree.leaves(jax.tree.map(_size, tree, is_leaf=is_named_array)))
 
 
+def named_array_and_spec(leaf: hax.NamedArray) -> tuple[jax.Array, PartitionSpec]:
+    """Resolve physical placement using the active model mapping."""
+    return leaf.array, haliax.partitioning.pspec_for_axis(leaf.axes)
+
+
 def named_restore_sharding(leaf: hax.NamedArray, mapping, mesh):
     """Resolve the underlying checkpoint array's placement from its logical axes."""
     sharding = haliax.partitioning.sharding_for_axis(leaf.axes, mapping, mesh)
