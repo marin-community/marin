@@ -110,6 +110,8 @@ RTS_UPSTREAM_RECIPE_VERSION = "2026.12.23.1"
 
 OVERLAY_ARCHIVE = "harbor-environment-fixtures.tar.gz"
 OVERLAY_SCRIPT = "harbor-environment-setup.sh"
+FIXTURE_MTIME = 946684800
+"""Fixed 2000-01-01 UTC timestamp for overlay fixtures, inside ZIP's 1980 minimum and deterministic."""
 SETUP_RESOURCE_PREFIX = SETUP_ROOT.lstrip("/")
 """The per-task setup archive and script staged under the Harbor setup root."""
 HOST_VALUE = "${"
@@ -338,6 +340,7 @@ def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
             fixture = files[name]
             info = tarfile.TarInfo(name)
             info.mode = fixture.mode
+            info.mtime = FIXTURE_MTIME
             if fixture.path is not None:
                 info.size = fixture.path.stat().st_size
                 with fixture.path.open("rb") as content:
@@ -349,16 +352,18 @@ def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
     return write_tar_gz(fill)
 
 
-def _overlay_task(
-    task: TaskSpec,
+def overlay_environment(
+    requirements: EnvironmentRequirements,
     overlay: PackageOverlay,
     *,
     setup_command_placement: SetupCommandPlacement = SetupCommandPlacement.SEPARATE,
-) -> TaskSpec:
-    requirements = task.environment_requirements
+    archive_name: str = OVERLAY_ARCHIVE,
+    script_name: str = OVERLAY_SCRIPT,
+) -> tuple[EnvironmentRequirements, tuple[TaskResource, TaskResource]]:
+    """Lower requirements onto their pinned base with one setup overlay and its two resources."""
     reference = overlay.base_reference
     pinned = pinner({reference: image_digest(reference)})(reference)
-    setup_command = f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}"
+    setup_command = f"sh {SETUP_ROOT}/{script_name}"
     setup_commands = tuple(requirements.setup_commands)
     setup_script = overlay.setup_script
     if setup_command_placement is SetupCommandPlacement.IN_OVERLAY:
@@ -374,18 +379,15 @@ def _overlay_task(
     if needs_network and requirements.network is NetworkPolicy.DENY:
         network_update = {"network": NetworkPolicy.ALLOW, "offline_after_setup": True}
     archive_resource = TaskResource(
-        path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_ARCHIVE}",
+        path=f"{SETUP_RESOURCE_PREFIX}/{archive_name}",
         source=InlineFile(content_base64=base64.b64encode(_fixture_archive(overlay.fixture_files)).decode("ascii")),
         mode="0644",
     )
     script_resource = TaskResource(
-        path=f"{SETUP_RESOURCE_PREFIX}/{OVERLAY_SCRIPT}",
+        path=f"{SETUP_RESOURCE_PREFIX}/{script_name}",
         source=InlineFile(content_base64=base64.b64encode(setup_script.encode()).decode("ascii")),
         mode="0644",
     )
-    reserved = {archive_resource.path, script_resource.path}
-    if any(resource.path in reserved for resource in task.resources.worker):
-        raise EnvironmentLoweringError("requires_reserved_setup_path_support")
     environment = _normalized_requirements(requirements).model_copy(
         update={
             "docker_image": pinned,
@@ -402,7 +404,24 @@ def _overlay_task(
             **network_update,
         }
     )
-    resources = task.resources.model_copy(update={"worker": (*task.resources.worker, archive_resource, script_resource)})
+    return environment, (archive_resource, script_resource)
+
+
+def _overlay_task(
+    task: TaskSpec,
+    overlay: PackageOverlay,
+    *,
+    setup_command_placement: SetupCommandPlacement = SetupCommandPlacement.SEPARATE,
+) -> TaskSpec:
+    environment, overlay_resources = overlay_environment(
+        task.environment_requirements,
+        overlay,
+        setup_command_placement=setup_command_placement,
+    )
+    reserved = {resource.path for resource in overlay_resources}
+    if any(resource.path in reserved for resource in task.resources.worker):
+        raise EnvironmentLoweringError("requires_reserved_setup_path_support")
+    resources = task.resources.model_copy(update={"worker": (*task.resources.worker, *overlay_resources)})
     return task.model_copy(update={"environment_requirements": environment, "resources": resources})
 
 
@@ -448,12 +467,13 @@ def _lower_directory_package(
     prepare: Callable[[Path], None] | None,
     overlay_fallback: OverlayFallback,
     setup_command_placement: SetupCommandPlacement,
+    job: JobSettings = JobSettings(),
 ) -> TaskSpec | ImportRejection:
     try:
         if prepare is not None:
             prepare(directory)
         with _stash_environment_context(directory / "environment"):
-            task = lower_directory(directory, row)
+            task = lower_directory(directory, row, job)
     except UnsupportedHarborFeature as error:
         return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
     if isinstance(task, ImportRejection):
@@ -477,7 +497,7 @@ def _lower_directory_package(
             EXTERNAL_IMAGE_COPY_SUPPORT,
             RAW_BUILD_REQUIRED,
         }:
-            raw = lower_directory(directory, row)
+            raw = lower_directory(directory, row, job)
             if isinstance(raw, ImportRejection):
                 return raw
             environment = _normalized_requirements(raw.environment_requirements)
