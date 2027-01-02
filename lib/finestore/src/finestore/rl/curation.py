@@ -286,6 +286,7 @@ class SourceOrigin(StrEnum):
     ENVCOMMONS = "EnvCommons"
     ZHANLI_LI = "Zhanli-Li"
     WEBUNIVERSE_NSL = "WebUniverse-NSL"
+    DEEPAUTONOMY = "DeepAutonomy"
 
 
 class DatasetRelease(CatalogRecord):

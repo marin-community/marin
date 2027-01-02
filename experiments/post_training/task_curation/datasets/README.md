@@ -85,7 +85,7 @@ ones stay out of `final/`.
 | [tasktrove/python_tests.py](tasktrove/python_tests.py) | TaskTrove Python unit-test sources as one table, graded by pytest. |
 | [tasktrove/nl2bash.py](tasktrove/nl2bash.py) | TaskTrove shell tasks, graded by an output checker. |
 | [tasktrove/repositories.py](tasktrove/repositories.py) | TaskTrove SWE repositories; no agent image covers their per-task repositories. |
-| [tasktrove/structured_outputs.py](tasktrove/structured_outputs.py), [tasktrove/instruction_following.py](tasktrove/instruction_following.py) | Structured format and grounding checks; instruction-following constraints; citation answers that must cite each required document part in an accepted marker form. |
+| [tasktrove/structured_outputs.py](tasktrove/structured_outputs.py), [tasktrove/instruction_following.py](tasktrove/instruction_following.py) | Structured format and grounding checks; instruction-following constraints; citation answers that must cite each required document part in an accepted marker form; freeform-formatting answers graded by repaired line-pattern checks. |
 | [tasktrove/math.py](tasktrove/math.py) | TaskTrove math, graded by verifyit's `math` mode in the grader sandbox; source scorer parity is not guaranteed. |
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge/sources.py](tasktrove/multichallenge/sources.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
@@ -110,6 +110,11 @@ recipe would invent a second provenance. Set `SourceInfo.independent_qc` so the
 Atlas presents the release's own verdict, method, counts and pinned evidence URL.
 A superseded upstream pin stays beside the family that owns its replacement release,
 as [tasktrove/multichallenge/sources.py](tasktrove/multichallenge/sources.py) does.
+A source whose licence and pins are resolved but whose released environment cannot be
+served yet, such as ScienceCUA's VMware guest, lives in its own dataset module (e.g.
+[sciencecua.py](sciencecua.py), not `unconverted.py`): its note names the repair and
+the census receipt beside the pin, and it is Inventory rather than excluded for the
+missing infrastructure, since a declaration carries a status only once a recipe exists.
 These entries remain visible in the
 Atlas and are omitted from campaign execution. Add a recipe when a source's
 conversion is implemented, retaining its stable source ID.

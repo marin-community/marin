@@ -355,7 +355,8 @@ def test_snowball_moe_runtime_settings_survive_hf_reload():
 
 
 @pytest.mark.multidevice
-def test_snowball_decode_can_force_grouped_ring():
+@pytest.mark.parametrize("packed_experts", [False, True])
+def test_snowball_decode_can_force_grouped_ring(packed_experts):
     with use_test_devices(2) as devices:
         # Compare vector and grouped products at the same FP32 precision on GPUs.
         with jax.set_mesh(_two_expert_mesh(devices)), jax.default_matmul_precision("highest"):
@@ -366,6 +367,8 @@ def test_snowball_decode_can_force_grouped_ring():
 
             def run(config):
                 mlp = SnowballMoEMLP.init(config, key=random.key(17))
+                if packed_experts:
+                    mlp = replace(mlp, expert_mlp=mlp.expert_mlp.with_packed_gate_up())
                 # The two kernels agree numerically. Only selected dispatch slices a single down projection.
                 hlo = decode.lower(mlp, inputs, valid).as_text()
                 matrix = f"tensor<1x{cfg.intermediate_dim}x{cfg.hidden_dim}xf32>"
@@ -622,23 +625,28 @@ def test_snowball_default_kv_heads_follow_model_axis():
 
 
 @pytest.mark.timeout(120)
+@pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
 @pytest.mark.parametrize(
-    "model_axis_size,expert_axis_size,max_tokens_per_round",
-    [(1, 1, 4), (2, 1, 4), (1, 2, 4), pytest.param(1, 2, 2, id="one-row-per-expert-shard")],
-)
-@pytest.mark.parametrize(
-    "n_generations,configure_decode,window_pages",
+    "max_tokens_per_round,n_generations,configure_decode,window_pages,packed_experts",
     [
-        pytest.param(1, None, None, id="scan"),
-        pytest.param(2, None, None, id="scan-clone"),
-        pytest.param(1, SnowballLMHeadModel.with_unrolled_decode, None, id="unroll"),
-        pytest.param(1, SnowballLMHeadModel.with_split_decode_cache, None, id="split_cache"),
-        pytest.param(2, SnowballLMHeadModel.with_split_decode_cache, None, id="split_cache-clone"),
-        pytest.param(1, None, 22, id="compact_window"),
+        # On two expert shards, widths 2 and 4 exercise selected and grouped dispatch respectively.
+        pytest.param(2, 1, None, None, False, id="scan"),
+        pytest.param(4, 2, None, None, True, id="scan-clone-packed"),
+        pytest.param(4, 1, SnowballLMHeadModel.with_unrolled_decode, None, False, id="unroll"),
+        pytest.param(2, 1, SnowballLMHeadModel.with_unrolled_decode, None, True, id="unroll-packed"),
+        pytest.param(4, 1, SnowballLMHeadModel.with_split_decode_cache, None, False, id="split_cache"),
+        pytest.param(2, 2, SnowballLMHeadModel.with_split_decode_cache, None, True, id="split_cache-clone-packed"),
+        pytest.param(2, 1, None, 22, True, id="compact_window-packed"),
     ],
 )
 def test_snowball_paged_generation_matches_full_forward(
-    model_axis_size, expert_axis_size, max_tokens_per_round, n_generations, configure_decode, window_pages
+    model_axis_size,
+    expert_axis_size,
+    max_tokens_per_round,
+    n_generations,
+    configure_decode,
+    window_pages,
+    packed_experts,
 ):
     cfg = _tiny_config(num_layers=2, sliding_window=3)
     with use_test_devices(model_axis_size * expert_axis_size) as devices:
@@ -648,7 +656,16 @@ def test_snowball_paged_generation_matches_full_forward(
             axis_types=(AxisType.Explicit,) * 5,
         )
         with jax.set_mesh(mesh):
-            model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+            reference = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+            model = reference
+            if packed_experts:
+                state = reference.to_state_dict()
+                model = reference.with_packed_experts().from_state_dict(state)
+                assert all(block.mlp.expert_mlp.w_up is None for block in model.transformer.blocks)
+                exported = model.to_state_dict()
+                assert exported.keys() == state.keys()
+                for name, value in exported.items():
+                    np.testing.assert_array_equal(value, state[name])
             if configure_decode is not None:
                 model = configure_decode(model)
             if window_pages is not None and expert_axis_size > 1:
@@ -689,7 +706,7 @@ def test_snowball_paged_generation_matches_full_forward(
                 full_tokens = prompt + generated
                 # The teacher-forced forward uses one copy per batch shard.
                 token_rows = jnp.broadcast_to(jnp.asarray(full_tokens), (expert_axis_size, len(full_tokens)))
-                logits = model(hax.named(token_rows, ("batch", "position"))).array
+                logits = reference(hax.named(token_rows, ("batch", "position"))).array
                 next_logits = logits[0, len(prompt) - 1 : -1]
                 expected = jnp.argmax(next_logits, axis=-1)
                 np.testing.assert_array_equal(generated, expected)
@@ -1489,11 +1506,11 @@ def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
 
 @pytest.mark.multidevice
 @pytest.mark.parametrize(
-    "is_abstract,has_placement",
-    [(False, True), (True, True), (True, False)],
-    ids=["concrete", "abstract-placed", "abstract-unplaced"],
+    "is_abstract,has_placement,packed_experts",
+    [(False, True, False), (True, True, False), (True, False, False), (True, True, True)],
+    ids=["concrete", "abstract-placed", "abstract-unplaced", "abstract-placed-packed"],
 )
-def test_expert_weight_import_uses_template_placement_or_default(is_abstract, has_placement):
+def test_expert_weight_import_uses_template_placement_or_default(is_abstract, has_placement, packed_experts):
     with use_test_devices(8) as devices:
         mesh = Mesh(
             np.asarray(devices).reshape(1, 2, 1, 4, 1),
@@ -1518,6 +1535,10 @@ def test_expert_weight_import_uses_template_placement_or_default(is_abstract, ha
                         jax.reshard(weight, spec),
                     )
             state_dict = snowball_to_state_dict(template)
+            if packed_experts:
+                template = eqx.tree_at(
+                    lambda t: t.blocks, template, tuple(block.with_packed_experts() for block in template.blocks)
+                )
             import_template = template
             if is_abstract:
                 import_template = jax.tree.map(
@@ -1533,6 +1554,9 @@ def test_expert_weight_import_uses_template_placement_or_default(is_abstract, ha
                 for field in ("w_gate", "w_up", "w_down"):
                     expected = getattr(original.mlp.expert_mlp, field)
                     actual = getattr(loaded.mlp.expert_mlp, field)
+                    if expected is None:
+                        assert actual is None
+                        continue
                     if has_placement:
                         assert actual.sharding.spec == expected.sharding.spec
                         assert actual.sharding.shard_shape(actual.shape) == expected.sharding.shard_shape(
