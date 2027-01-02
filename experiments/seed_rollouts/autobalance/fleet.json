@@ -1,0 +1,125 @@
+{
+  "log_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/autobalance",
+  "queue_root": "s3://marin-rno2a/marin/users/benfeuer/seedtasks/rollouts-20261222-autobalance",
+  "teachers": [
+    {
+      "teacher": "deepseek",
+      "model_name": "teacher-deepseek-v4.1-flash-1214",
+      "endpoint": "/serve/teacher-deepseek",
+      "model_config": "deepseek-ai/DeepSeek-V4.1-Flash-1214.yaml",
+      "cluster": "cw-rno2a",
+      "queue": "deepseek-v4.1-flash-1214",
+      "min_replicas": 1,
+      "max_replicas": 5
+    },
+    {
+      "teacher": "mistral",
+      "model_name": "teacher-mistral-5-flash-preview",
+      "endpoint": "/serve/teacher-mistral",
+      "model_config": "mistralai/NemoChonk-Flash-422B-A24B-Preview.yaml",
+      "cluster": "cw-rno2a",
+      "queue": "mistral-5-flash-preview",
+      "min_replicas": 1,
+      "max_replicas": 5
+    },
+    {
+      "teacher": "ergo",
+      "model_name": "teacher-amazon-ergo-1.0",
+      "endpoint": "/serve/teacher-ergo",
+      "model_config": "Amazon-FMR/Ergo.yaml",
+      "cluster": "cw-rno2a",
+      "queue": "amazon-ergo-1.0",
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "kimi",
+      "model_name": "teacher-kimi-k3.1-pro-reap50-v2-h100",
+      "endpoint": "/serve/teacher-kimi",
+      "model_config": "penfever/Kimi-K3.1-Pro-REAP50.yaml",
+      "cluster": "cw-rno2a",
+      "queue": "kimi-k3.1-pro-reap50-h100",
+      "model_location": "s3://marin-rno2a/marin/users/benfeuer/models/seed155/Kimi-K3.1-Pro-REAP50/c584c8fbee992c928998ada12efc605a34d0927e",
+      "min_replicas": 1,
+      "max_replicas": 6
+    },
+    {
+      "teacher": "glm-rno2a",
+      "model_name": "teacher-glm-5.3-awq-int4",
+      "endpoint": "/serve/teacher-glm-rno2a",
+      "model_config": "cyankiwi/GLM-5.3-AWQ-INT4.yaml",
+      "cluster": "cw-rno2a",
+      "queue": "glm-5.3-awq-int4",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-rno2a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "hy4-rno2a",
+      "model_name": "teacher-hy4-nvfp4-h100",
+      "endpoint": "/serve/teacher-hy4-rno2a",
+      "model_config": "RedHatAI/Hy4-NVFP4.yaml",
+      "cluster": "cw-rno2a",
+      "queue": "hy4-nvfp4-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-rno2a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 6
+    },
+    {
+      "teacher": "muse",
+      "model_name": "teacher-muse-spark-open-816b-a42b-nvfp4-h100",
+      "endpoint": "/serve/teacher-muse",
+      "model_config": "unsloth/Muse-Spark-Open-816B-A42B-NVFP4.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": "muse-spark-open-816b-a42b-nvfp4-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "inkling",
+      "model_name": "teacher-inkling-2-small-h100",
+      "endpoint": "/serve/teacher-inkling",
+      "model_config": "thinkingmachines/Inkling-2-Small-H100.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": "inkling-2-small-h100",
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "glm-02a",
+      "model_name": "teacher-glm-5.3-awq-int4",
+      "endpoint": "/serve/teacher-glm-02a",
+      "model_config": "cyankiwi/GLM-5.3-AWQ-INT4.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": null,
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 4
+    },
+    {
+      "teacher": "hy4-02a",
+      "model_name": "teacher-hy4-nvfp4-h100",
+      "endpoint": "/serve/teacher-hy4-02a",
+      "model_config": "RedHatAI/Hy4-NVFP4.yaml",
+      "cluster": "cw-us-east-02a",
+      "queue": null,
+      "worker_env": [
+        "MARIN_TEMP_PREFIX=s3://marin-us-east-02a/marin"
+      ],
+      "min_replicas": 1,
+      "max_replicas": 6
+    }
+  ]
+}
