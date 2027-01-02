@@ -171,3 +171,19 @@ def sharded_tree_size(
             return jnp.dtype(type(x)).itemsize
 
     return sum(jax.tree.leaves(jax.tree.map(_size, tree, is_leaf=is_named_array)))
+
+
+def named_array_and_spec(leaf: hax.NamedArray) -> tuple[jax.Array, PartitionSpec]:
+    """Resolve physical placement using the active model mapping."""
+    return leaf.array, haliax.partitioning.pspec_for_axis(leaf.axes)
+
+
+def named_restore_sharding(leaf: hax.NamedArray, mapping, mesh):
+    """Resolve the underlying checkpoint array's placement from its logical axes."""
+    sharding = haliax.partitioning.sharding_for_axis(leaf.axes, mapping, mesh)
+    return jax.tree.map(lambda _: sharding, leaf)
+
+
+def named_checkpoint_merge(init_and_merge, mapping, donate_args):
+    """Compile the checkpoint merge function with the named parameter mapping."""
+    return hax.named_jit(init_and_merge, axis_resources=mapping, out_axis_resources=mapping, donate_args=donate_args)
