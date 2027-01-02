@@ -320,3 +320,33 @@ def test_a_sealed_swe_rebench_package_is_admitted_with_its_own_grader_and_size(t
         assert task.tags == ("harbor", "swe-rebench")
     subprocess.run(task_shell(tasks[0].environment_requirements.setup_commands[-1]), cwd=tmp_path, check=True)
     assert (tmp_path / "setup-ran").exists()
+
+
+def _defective_cohort(rows: int, defects: set[str]):
+    return prebuilt.PrebuiltCohort(
+        name="c",
+        version="2026.11.12.1",
+        repo="org/repo",
+        revision="rev",
+        expected_rows=rows,
+        defect_keys=frozenset(defects),
+    )
+
+
+def test_a_canonical_cohort_drops_a_pinned_defective_task(tmp_path, monkeypatch):
+    path = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("b"), _canonical_row("c")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    assert prebuilt.canonical_cohort(_defective_cohort(2, {"b"})) == str(path)
+
+
+def test_a_defect_pin_the_cohort_no_longer_holds_is_refused(tmp_path, monkeypatch):
+    path = _write_canonical(tmp_path, [_canonical_row("a"), _canonical_row("b")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    with pytest.raises(ValueError, match=r"no longer holds the pinned defective tasks \['z'\]"):
+        prebuilt.canonical_cohort(_defective_cohort(1, {"z"}))
+
+
+def test_a_lowered_cohort_drops_a_pinned_defective_task(tmp_path, monkeypatch):
+    path = _write(tmp_path, [_task("a"), _task("b")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    assert prebuilt.import_cohort(_defective_cohort(1, {"b"})) == str(path)

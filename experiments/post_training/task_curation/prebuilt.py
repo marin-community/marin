@@ -42,6 +42,10 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    defect_keys: frozenset[str] = frozenset()
+    """Published task ids this release cannot grade, pinned from a compile check of their frozen
+    references. ``expected_rows`` counts the gradeable rows, and every defect key must still be in the
+    published cohort, so a stale pin fails here instead of silently admitting a defective task."""
 
     @property
     def intended_use(self) -> IntendedUse:
@@ -92,7 +96,54 @@ def _check_size(config: PrebuiltCohort, count: int) -> None:
 def canonical_cohort(config: PrebuiltCohort, read_task: ReadTask = _published_task) -> str:
     """Return the local path to the validated release."""
     local = _download(config)
-    _check_size(config, sum(1 for _ in _canonical_rows(local, read_task)))
+    absent = set(config.defect_keys)
+    admitted = sum(1 for _ in _canonical_rows(local, read_task, config.defect_keys, absent))
+    # A missing defect pin describes a different cohort, so it fails before the size mismatch it causes.
+    require_defects_pinned(config, absent)
+    _check_size(config, admitted)
+    return str(local)
+
+
+def require_defects_pinned(config: PrebuiltCohort, absent: set[str]) -> None:
+    """Fail when the cohort no longer holds a task this source pins as defective.
+
+    A defect pin is evidence about a published row. Once the row is gone, the pin
+    describes a different cohort, and admitting the rest would inherit a count that
+    was never measured.
+    """
+    if absent:
+        raise ValueError(f"{config.repo}@{config.revision} no longer holds the pinned defective tasks {sorted(absent)}")
+
+
+def import_cohort(config: PrebuiltCohort) -> str:
+    """Download the pinned cohort, validate every row, and return the local path.
+
+    A row without a usable environment, or a cohort whose size differs from the
+    recorded count, fails here: admitting it would put tasks into training that the
+    published cohort never qualified. A pinned defective key is dropped from the
+    admitted population, and must still be present in the cohort.
+    """
+    local = Path(
+        hf_hub_download(repo_id=config.repo, repo_type="dataset", filename=TASKS_FILENAME, revision=config.revision)
+    )
+    row_count = 0
+    absent = set(config.defect_keys)
+    for row in _table_rows(local):
+        # A lowered row is the rollout envelope: the task spec plus its machine shapes.
+        envelope = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
+        lowered = LoweredSpec.from_document(envelope)
+        if lowered.task.id in config.defect_keys:
+            absent.discard(lowered.task.id)
+            continue
+        row_count += 1
+        if not envelope.get("runtime"):
+            raise ValueError(f"{row['path']}: envelope carries no runtime machines")
+        reason = missing_environment(lowered.task)
+        if reason is not None:
+            raise ValueError(f"{row['path']}: {reason}")
+    require_defects_pinned(config, absent)
+    if row_count != config.expected_rows:
+        raise ValueError(f"{config.repo}@{config.revision} has {row_count} rows, expected {config.expected_rows}")
     return str(local)
 
 
@@ -122,13 +173,24 @@ def _lowered_rows(local: Path) -> Iterator[dict]:
         yield _normalized_row(NormalizedTask(lowered.task), row["path"], None)
 
 
-def _canonical_rows(local: Path, read_task: ReadTask) -> Iterator[tuple[NormalizedTask, str | None]]:
+def _canonical_rows(
+    local: Path,
+    read_task: ReadTask,
+    defect_keys: frozenset[str] = frozenset(),
+    absent: set[str] | None = None,
+) -> Iterator[tuple[NormalizedTask, str | None]]:
     seen = set()
     for row in _table_rows(local):
         document = row[TASK_SPEC_COLUMN]
         item = read_task(document)
         task = item.task
+        # Every published row must match its recorded hash, including one this source pins as
+        # defective: the hash is evidence about the cohort, while the pin only decides admission.
         require_recorded_hash(document, row[TASK_SPEC_SHA256_COLUMN], task.id)
+        if task.id in defect_keys:
+            if absent is not None:
+                absent.discard(task.id)
+            continue
         if task.id in seen:
             raise ValueError(f"Duplicate published task: {task.id}")
         seen.add(task.id)

@@ -11,6 +11,7 @@ as provenance only and are not the declared population caps.
 
 from functools import partial
 
+from experiments.post_training.task_curation.datasets.lean import proofnet_fuzzed_defects
 from experiments.post_training.task_curation.datasets.seed155_pin_release import ReductionReason, release
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
 from experiments.post_training.task_curation.source import RlDataSource, SourceOrigin
@@ -184,20 +185,22 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
             ("agentic", "lean", "theorem-proving", "fuzzed"),
             (
                 "Full generated decontaminated fuzzed variant of marcusm117/ProofNet-Verified: 69 tasks from the"
-                " fuzzed corpus, 0 dropped; original 367-row eval is not the source. Upstream pin"
+                " fuzzed corpus, 67 published; 2 compile-verified source defects dropped. Upstream pin"
                 " ['marcusm117/ProofNet-Verified@08d4c516eb92d2c1442612a1e5afd5d25d86f4e4+fuzzed:"
                 "rdolmedo/synth-data@d1498ae96e77276766eb06f653e2a4a7b3d4d9ef']."
                 " Private canonical release"
                 " open-athena/seed155-marcusm117-proofnet-verified-fuzzed@8d6acf38418b5ad6473fa09c41b5cb5e6af02213."
             ),
             "open-athena/seed155-marcusm117-proofnet-verified-fuzzed",
-            "8d6acf38418b5ad6473fa09c41b5cb5e6af02213",
-            69,
+            proofnet_fuzzed_defects.REVISION,
+            69 - len(proofnet_fuzzed_defects.DEFECTS),
             "aff1be81cf267db22309c56ddb082a3fd040ef0b35f8fb40073ddcb8df8813c2",
             ["apache-2.0"],
             "Upstream source license: apache-2.0",
             upstream_rows=69,
+            filter_reason=ReductionReason.FAILED_REPAIR,
             manifest_subset_rows=69,
+            defect_keys=proofnet_fuzzed_defects.DEFECTS,
         ),
         _release(
             "project-numina:Kimina-Prover-Promptset",
