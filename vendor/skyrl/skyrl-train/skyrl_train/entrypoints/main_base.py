@@ -27,7 +27,7 @@ import multiprocessing as mp
 
 from skyrl_train.config.placement_geometry import num_rollout_gpus
 from skyrl_train.config.driver_validation import validate_driver_config
-from skyrl_train.evaluation_profiles import EvaluationProfile, resolve_evaluation_profiles
+from skyrl_train.evaluation_profiles import EvaluationProfile, needs_validation_data, resolve_evaluation_profiles
 from skyrl_train.inference_engines.chat_template import get_custom_chat_template
 from skyrl_train.config.rollout_validation import (
     EntrypointOperation,
@@ -43,7 +43,6 @@ from marinskyrl.runtime_options import (
     WeightSyncTransport,
 )
 from marinskyrl.resource_locator import RolloutModelLoading
-from marinskyrl.task_sources import PreparedTaskCacheSource
 
 if TYPE_CHECKING:
     from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
@@ -377,30 +376,12 @@ class BasePPOExp:
     def task_dataset(self, data_files):
         from skyrl_train.dataset.tasks import SourceTaskDataset  # noqa: PLC0415
 
-        runtime = self.cfg.get("runtime", {})
-        prepared_cache = runtime.get("prepared_task_cache")
-        task_sessions = OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True)
-        task_sessions.get("task_spec", {}).pop("by_dataset", None)
-        return SourceTaskDataset(
-            datasets=data_files,
-            environment_configs=task_sessions,
-            tokenizer=self.tokenizer,
-            max_prompt_length=self.cfg.trainer.max_prompt_length,
-            num_workers=8,
-            chat_template_kwargs=dict(self.cfg.generator.chat_template_kwargs),
-            prepared_cache=None if prepared_cache is None else PreparedTaskCacheSource(**prepared_cache),
-            input_artifacts={
-                path: (uri, identity) for path, (uri, identity) in runtime.get("input_artifacts", {}).items()
-            },
-        )
+        return SourceTaskDataset.from_config(self.cfg, data_files, self.tokenizer)
 
     def get_eval_dataset(self, data_files: list[str] | None = None):
         """Load selected evaluation prompts or new mismatch-probe prompts."""
         data_files = self.cfg.data.val_data if data_files is None else data_files
-        probe = self.cfg.trainer.mismatch_probe
-        needs_probe_prompts = probe.enabled and probe.reuse_probe is None
-        needs_additional_evaluation = bool(self.evaluation_profiles)
-        if (self.cfg.trainer.eval_interval > 0 or needs_probe_prompts or needs_additional_evaluation) and data_files:
+        if data_files and needs_validation_data(self.cfg, profile_count=len(self.evaluation_profiles)):
             return self._build_eval_dataset(data_files)
         return None
 

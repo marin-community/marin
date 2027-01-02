@@ -433,15 +433,17 @@ def _copy_tokenizer_metadata(source: Path, destination: Path) -> None:
         shutil.copy2(metadata_file, destination / metadata_file.name)
 
 
-def _validate_policy_tokenizer(path: Path, source: str) -> None:
+def _validate_policy_tokenizer(path: Path, source: str, *, trust_remote_code: bool) -> None:
     # Keep Transformers optional for dependency-light launcher imports.
     from transformers import AutoTokenizer
 
     _require_tokenizer_metadata(path, source)
-    AutoTokenizer.from_pretrained(str(path), local_files_only=True, trust_remote_code=True)
+    AutoTokenizer.from_pretrained(str(path), local_files_only=True, trust_remote_code=trust_remote_code)
 
 
-def prepare_policy_tokenizer(args: argparse.Namespace) -> PreparedPolicyTokenizer | None:
+def prepare_policy_tokenizer(
+    args: argparse.Namespace, *, trust_remote_code: bool = True
+) -> PreparedPolicyTokenizer | None:
     """Stage the requested tokenizer independently from the policy weights."""
     tokenizer_path = args.policy_tokenizer
     if not tokenizer_path:
@@ -453,7 +455,7 @@ def prepare_policy_tokenizer(args: argparse.Namespace) -> PreparedPolicyTokenize
     if is_cloud_uri(tokenizer_path):
         manifest = load_model_manifest(tokenizer_path)
         stage_model_metadata(tokenizer_path, manifest, local_path)
-        _validate_policy_tokenizer(target, tokenizer_path)
+        _validate_policy_tokenizer(target, tokenizer_path, trust_remote_code=trust_remote_code)
         (target / MODEL_MANIFEST_FILENAME).unlink(missing_ok=True)
     else:
         with atomic_directory_update(target, staging_prefix=f".{target.name}.tokenizer-") as staging:
@@ -470,7 +472,7 @@ def prepare_policy_tokenizer(args: argparse.Namespace) -> PreparedPolicyTokenize
                 )
             else:
                 raise ValueError(f"Unsupported policy tokenizer source: {tokenizer_path!r}")
-            _validate_policy_tokenizer(staging, tokenizer_path)
+            _validate_policy_tokenizer(staging, tokenizer_path, trust_remote_code=trust_remote_code)
 
     return PreparedPolicyTokenizer(source_uri=tokenizer_path, revision=revision, local_path=local_path)
 

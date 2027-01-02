@@ -76,13 +76,19 @@ class ShellboxContext:
     def _matching_factories(self, spec: MachineSpec) -> Iterator[MachineFactory]:
         return (factory for factory in self._factories if factory.matches(spec))
 
-    def check(self, spec: MachineSpec) -> None:
-        """Check the request without starting a machine."""
-        if next(self._matching_factories(spec), None) is None:
+    def primary_backend(self, spec: MachineSpec) -> Backend:
+        """Return the first matching backend without starting a machine."""
+        factory = next(self._matching_factories(_with_cpu_limit_env(spec)), None)
+        if factory is None:
             raise UnsupportedMachineSpec(
                 f"No Shellbox backend matches {type(spec.source).__name__} "
                 f"with {spec.capabilities} and network={spec.network}"
             )
+        return factory.backend
+
+    def check(self, spec: MachineSpec) -> None:
+        """Check the request without starting a machine."""
+        self.primary_backend(spec)
 
     def allocate_machine(
         self,

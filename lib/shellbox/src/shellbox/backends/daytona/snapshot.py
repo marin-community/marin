@@ -109,6 +109,7 @@ class SnapshotPurgeReport:
     unclassified: tuple[str, ...]
     remaining: tuple[str, ...]
     referenced: tuple[str, ...]
+    fresh_count: int
 
 
 def validate_source(
@@ -362,4 +363,5 @@ async def purge_stale_snapshots(
         unclassified=tuple(unclassified),
         remaining=tuple(name for name in deleted if name in present),
         referenced=tuple(referenced_kept),
+        fresh_count=sum(value is SnapshotClassification.FRESH for value in inventory_classes.values()),
     )

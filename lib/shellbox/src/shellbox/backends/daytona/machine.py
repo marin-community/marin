@@ -46,6 +46,7 @@ from daytona import (
 from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
+from shellbox.backends.daytona import SNAPSHOT_IMAGE_BUILD
 from shellbox.backends.daytona.errors import (
     DAYTONA_CREATE_OPERATION,
     DAYTONA_DELETE_OPERATION,
@@ -404,7 +405,7 @@ class DaytonaImageBuild(StrEnum):
     must permit declarative builds.
     """
 
-    SNAPSHOT = "snapshot"
+    SNAPSHOT = SNAPSHOT_IMAGE_BUILD
     DECLARATIVE = "declarative"
 
 

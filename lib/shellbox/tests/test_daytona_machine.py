@@ -2819,6 +2819,7 @@ def test_purge_stale_snapshots_deletes_only_stale_account_entries() -> None:
     report = asyncio.run(purge_stale_snapshots(SimpleNamespace(snapshot=account, list=SandboxLister()), now=now))
 
     assert report.deleted == ("stale",)
+    assert report.fresh_count == 2
     assert report.unclassified == ("unknown",)
     assert report.remaining == ()
     assert set(account.snapshots) == {"boundary", "fresh", "general", "unknown"}
