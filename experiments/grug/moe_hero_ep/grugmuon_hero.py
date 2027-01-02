@@ -25,8 +25,7 @@ import optax
 from jax import shard_map
 from jax.sharding import NamedSharding, PartitionSpec, reshard
 from levanter.grug.sharding import _axis_names
-from levanter.optim.muon import ScaleByMuonState
-from levanter.optim.util import NEWTON_SCHULZ_COEFFICIENTS, CoefficientType
+from levanter.optim.muon import NEWTON_SCHULZ_COEFFICIENTS, CoefficientType, ScaleByMuonState
 from optax import tree_utils as otu
 
 

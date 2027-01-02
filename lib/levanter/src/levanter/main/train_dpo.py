@@ -789,7 +789,7 @@ def main(config: TrainDpoConfig):
 
         lm_eval_callback: Callable[[Any], Any] | None = None
         if config.lm_validation_data is not None:
-            tagged_lm_eval_datasets = config.lm_validation_data.tagged_eval_sets(Pos)
+            tagged_lm_eval_datasets = config.lm_validation_data.tagged_eval_sets(Pos.size)
             if tagged_lm_eval_datasets:
                 checkpoint_path = None
                 if config.trainer.checkpointer is not None:
