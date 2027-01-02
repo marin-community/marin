@@ -3,6 +3,8 @@
 
 """Shared declaration builder for repaired #155 sources pinned to canonical TaskSpec releases."""
 
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import replace
 from enum import StrEnum
 from functools import partial
@@ -22,6 +24,8 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 REPAIR_COMMIT = "2fb25f65da43e14e3d178d8a85cd5dcbf571c0e9"
 PRODUCER_REF = "marin-community/marin-logbooks#155"
 UPSTREAM_RECIPE_BUILD_PATH = "Pinned upstream full-train CurationRecipe"
+DEFECT_KEY_LISTING_LIMIT = 4
+"""Dropped keys a declaration's notes name individually; a larger audit is summarized by reason."""
 
 
 class ReductionReason(StrEnum):
@@ -80,6 +84,32 @@ def validate_population(
         )
 
 
+def require_defects_accounted(
+    source_id: str, *, rows: int, upstream_rows: int | None, defect_keys: Mapping[str, str] | None
+) -> None:
+    """Fail when a declaration's admitted rows leave no room under upstream for its pinned defects."""
+    if not defect_keys:
+        return
+    if upstream_rows is None or rows + len(defect_keys) > upstream_rows:
+        raise ValueError(
+            f"{source_id}: the declared {rows:,} rows must exclude its {len(defect_keys)} pinned defective tasks"
+        )
+
+
+def defect_note(defect_keys: Mapping[str, str] | None) -> str:
+    """The note a source records about the tasks it drops as audited source defects."""
+    if not defect_keys:
+        return ""
+    counts = Counter(defect_keys.values())
+    summary = ", ".join(f"{count:,} {reason}" for reason, count in sorted(counts.items()))
+    listed = (
+        ": " + ", ".join(f"{key} ({reason})" for key, reason in sorted(defect_keys.items()))
+        if len(defect_keys) <= DEFECT_KEY_LISTING_LIMIT
+        else ""
+    )
+    return f" {len(defect_keys):,} audited source defects dropped ({summary}){listed}."
+
+
 def docker_environment(dockerfile: str) -> EnvironmentRequirements:
     """The shellbox environment for a task whose Dockerfile is installed inline."""
     return EnvironmentRequirements(
@@ -135,9 +165,11 @@ def release(
     filter_reason: ReductionReason | None = None,
     manifest_subset_rows: int | None = None,
     intended_use: IntendedUse = IntendedUse.TRAIN,
+    defect_keys: Mapping[str, str] | None = None,
     read_task: ReadTask | None = None,
 ):
     validate_population(source_id, rows=rows, upstream_rows=upstream_rows, filter_reason=filter_reason)
+    require_defects_accounted(source_id, rows=rows, upstream_rows=upstream_rows, defect_keys=defect_keys)
     if manifest_subset_rows is not None and manifest_subset_rows <= 0:
         raise ValueError(f"{source_id}: manifest_subset_rows must be positive, got {manifest_subset_rows}")
     provenance = (
@@ -153,6 +185,7 @@ def release(
         revision=revision,
         expected_rows=rows,
         intended_use=intended_use,
+        defect_keys=frozenset(defect_keys or ()),
     )
     info = SourceInfo(
         origin=origin,
@@ -169,7 +202,7 @@ def release(
         license_receipt=license_receipt(
             source_id, repo, revision, readme_sha256, license_ids, license_line, resolved_at=resolved_at
         ),
-        notes=f"{notes}{provenance} Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}.",
+        notes=f"{notes}{provenance}{defect_note(defect_keys)} Repair commit {REPAIR_COMMIT}; producer {PRODUCER_REF}.",
     )
     pipeline = (
         import_canonical_prebuilt if read_task is None else partial(import_canonical_prebuilt, read_task=read_task)
