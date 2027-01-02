@@ -3,6 +3,8 @@
 
 """FineEnvs Repo2RLEnv declarations lower their task directories through the Harbor importer."""
 
+import io
+import tarfile
 from collections.abc import Mapping
 
 import pytest
@@ -17,7 +19,7 @@ from taskcompendium.pipeline.models import ImportRejection, IntendedUse
 from experiments.post_training.task_curation.datasets import fineenvs_repo2rlenv, harbor_cohorts
 from experiments.post_training.task_curation.datasets.fineenvs_repo2rlenv import RELEASES
 from experiments.post_training.task_curation.datasets.harbor_cohorts import OVERLAY_SCRIPT
-from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT
+from experiments.post_training.task_curation.environment_fidelity import SETUP_ROOT, FixtureFile
 from experiments.post_training.task_curation.harbor_packages import package_archive
 from experiments.post_training.task_curation.source import SourceOrigin, TaskFormat
 from experiments.post_training.task_curation.tests.conversion import convert_row, converted_task
@@ -90,6 +92,15 @@ def test_a_release_task_directory_lowers_onto_a_shared_base_with_a_setup_overlay
     assert requirements.docker_image == f"python:3.12-slim@{DIGEST}"
     assert requirements.setup_commands[0] == f"sh {SETUP_ROOT}/{OVERLAY_SCRIPT}"
     assert [resource.path for resource in task.resources.verifier] == ["test.sh"]
+
+
+def test_the_overlay_fixture_archive_uses_a_zip_safe_timestamp():
+    for archive in (
+        fineenvs_repo2rlenv._fixture_archive({"fixture.txt": FixtureFile(b"fixture\n", 0o644, None)}),
+        harbor_cohorts._fixture_archive({"fixture.txt": FixtureFile(b"fixture\n", 0o644, None)}),
+    ):
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as package:
+            assert package.getmember("fixture.txt").mtime == harbor_cohorts.FIXTURE_MTIME == 946684800
 
 
 @pytest.mark.parametrize("release", RELEASES, ids=lambda release: release.dataset)
@@ -201,6 +212,22 @@ def test_programgen_drops_only_the_known_compose_hardening(monkeypatch):
     rejection = convert_row(source.config, package_row(surprising))
     assert isinstance(rejection, ImportRejection)
     assert rejection.kind.value == "unsupported"
+
+
+def test_programgen_keeps_schema_1_3_network_mode_over_the_legacy_allow_internet(monkeypatch):
+    monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
+    source = _source("repo2rlenv-programgen")
+    package = {
+        **PACKAGE,
+        "task.toml": (
+            'version = "1.0"\n\n[verifier]\ntimeout_sec = 90.0\nenvironment_mode = "shared"\n'
+            'network_mode = "no-network"\n\n'
+            '[agent]\ntimeout_sec = 30.0\nnetwork_mode = "no-network"\n\n'
+            '[environment]\nworkdir = "/workspace"\nallow_internet = false\nnetwork_mode = "public"\n'
+        ),
+    }
+    task = converted_task(source.config, package_row(package))
+    assert task.environment_requirements.network is NetworkPolicy.DENY
 
 
 def test_a_separate_verifier_dockerfile_lowers_onto_its_shared_base_plus_overlay(monkeypatch):

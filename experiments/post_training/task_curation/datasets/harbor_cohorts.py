@@ -110,6 +110,8 @@ RTS_UPSTREAM_RECIPE_VERSION = "2026.12.23.1"
 
 OVERLAY_ARCHIVE = "harbor-environment-fixtures.tar.gz"
 OVERLAY_SCRIPT = "harbor-environment-setup.sh"
+FIXTURE_MTIME = 946684800
+"""Fixed 2000-01-01 UTC timestamp for overlay fixtures, inside ZIP's 1980 minimum and deterministic."""
 SETUP_RESOURCE_PREFIX = SETUP_ROOT.lstrip("/")
 """The per-task setup archive and script staged under the Harbor setup root."""
 HOST_VALUE = "${"
@@ -338,6 +340,7 @@ def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
             fixture = files[name]
             info = tarfile.TarInfo(name)
             info.mode = fixture.mode
+            info.mtime = FIXTURE_MTIME
             if fixture.path is not None:
                 info.size = fixture.path.stat().st_size
                 with fixture.path.open("rb") as content:

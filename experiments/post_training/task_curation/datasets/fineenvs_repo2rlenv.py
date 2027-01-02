@@ -32,6 +32,7 @@ from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import tomlkit
 import yaml
 from finestore.rl.curation import huggingface_dataset_url, source_identifier
 from finestore.rl.licenses import (
@@ -57,6 +58,7 @@ from experiments.post_training.task_curation.calibforge_fixtures import write_ta
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.fineenvs_harbor import prepare_repo2rlenv_package
 from experiments.post_training.task_curation.datasets.harbor_cohorts import (
+    FIXTURE_MTIME,
     NORMALIZED_CPUS,
     NORMALIZED_MEMORY_MB,
     NORMALIZED_STORAGE_MB,
@@ -1474,6 +1476,7 @@ def _fixture_archive(files: Mapping[str, FixtureFile]) -> bytes:
             fixture = files[name]
             info = tarfile.TarInfo(name)
             info.mode = fixture.mode
+            info.mtime = FIXTURE_MTIME
             if fixture.path is not None:
                 info.size = fixture.path.stat().st_size
                 with fixture.path.open("rb") as content:
@@ -1602,7 +1605,18 @@ def _strip_programgen_compose_hardening(directory: Path) -> None:
     compose.unlink()
 
 
+def _migrate_environment_network_mode(directory: Path) -> None:
+    """Drop the legacy ``allow_internet`` when the schema-1.3 ``network_mode`` is also declared."""
+    path = directory / "task.toml"
+    config = tomlkit.parse(path.read_text(encoding="utf-8"))
+    environment = config.get("environment")
+    if isinstance(environment, dict) and "network_mode" in environment and "allow_internet" in environment:
+        del environment["allow_internet"]
+        path.write_text(tomlkit.dumps(config), encoding="utf-8")
+
+
 def prepare_programgen_package(directory: Path) -> float | None:
+    _migrate_environment_network_mode(directory)
     _strip_programgen_compose_hardening(directory)
     return prepare_repo2rlenv_package(directory)
 
