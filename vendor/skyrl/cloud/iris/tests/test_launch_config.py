@@ -21,6 +21,20 @@ from transformers import PreTrainedTokenizerFast
 from rolloutengine.models import ModelTurn
 from skyrl_gym.answer_tasks import grade_gsm8k
 from skyrl_gym.task_sessions import AnswerTaskSession
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import (
+    AgentMachine,
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    PlainText,
+    ScriptGrader,
+    Source,
+    TaskSpec,
+    TextMessage,
+    VerifyitGrader,
+)
+from verifyit.spec import JudgeSpec
 
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
 from finestore.rl.run_records import read_attempt, read_attempt_metrics, read_evaluations
@@ -82,6 +96,187 @@ def test_generation_rejects_starting_checkpoint(tmp_path: Path) -> None:
     path.write_text(yaml.safe_dump(raw))
 
     with pytest.raises(ValueError, match="starting_checkpoint"):
+        load_launch_config(path)
+
+
+@pytest.mark.parametrize(
+    ("metadata", "active_grader", "retired_grader", "judge_session", "error"),
+    [
+        ("counts", "remote_judge", "remote_judge", None, True),
+        ("manifest", "remote_judge", "package", None, True),
+        ("manifest", "package", "remote_judge", None, False),
+        (
+            "counts",
+            "remote_judge",
+            "remote_judge",
+            {"base_url": "https://judge.internal/v1", "api_key_env": "JUDGE_API_KEY"},
+            False,
+        ),
+    ],
+    ids=["declared-counts", "manifest-grader-kind", "retired-judge", "configured-session"],
+)
+def test_launch_requires_a_judge_session_for_judge_graded_tasks(
+    tmp_path: Path,
+    metadata: str,
+    active_grader: str,
+    retired_grader: str,
+    judge_session: dict | None,
+    error: bool,
+) -> None:
+    """A declared judge task file without a derivable judge endpoint fails before Iris allocates GPUs."""
+    selection = tmp_path / "selection"
+    selection.mkdir()
+    # The rows carry no judge spec, so only the selection's declared metadata can
+    # name the requirement; a task file that omits both still fails here.
+    pq.write_table(pa.table({"task_spec": []}), selection / "train.parquet")
+    summary = {"grader_kind_counts": {"train": {active_grader: 1}}} if metadata == "counts" else {}
+    (selection / "summary.json").write_text(json.dumps(summary))
+    pq.write_table(
+        pa.table(
+            {
+                "task_id": ["active", "retired"],
+                "state": ["active", "retired"],
+                "grader_kind": [active_grader, retired_grader],
+            }
+        ),
+        selection / "task_manifest.parquet",
+    )
+    raw = raw_launch_config()
+    raw["inputs"]["train_data"] = [
+        {
+            "kind": "directory",
+            "uri": str(selection),
+            "identity": "selection@2026.12.22.1",
+            "local_path": str(selection),
+            "relative_path": "train.parquet",
+        }
+    ]
+    if judge_session is not None:
+        raw["skyrl"]["environment"] = {"task_sessions": {"remote_judge": judge_session}}
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    if error:
+        with pytest.raises(ValueError, match=r"remote_judge \{base_url, api_key_env\}"):
+            load_launch_config(path)
+    else:
+        load_launch_config(path)
+
+
+def _declared_task(grader, environment=None, *, max_turns: int | None = None) -> str:
+    """Serialize one selected source row for a launch fixture."""
+    return TaskSpec(
+        id="fixture-task",
+        context=ConversationInput(events=(TextMessage(role="user", content="Question"),)),
+        environment_requirements=environment or EnvironmentRequirements(),
+        answer_type=AnswerType.TEXT,
+        answer_format=PlainText(),
+        grader=grader,
+        max_turns=max_turns,
+        source=Source(dataset="fixture", revision="1", row="0", importer_revision="1"),
+    ).model_dump_json()
+
+
+def _judged_task() -> str:
+    judge = JudgeSpec(references=("answer",), question="Is the answer right?", model="zai-org/GLM-5.3-Flash")
+    return _declared_task(ScriptGrader(argv=("true",), placement=AgentMachine(), judge=judge))
+
+
+def _image_task() -> str:
+    environment = EnvironmentRequirements(
+        docker_image="fixture@sha256:" + "0" * 64, command_semantics=CommandSemantics.LINUX_PROCESS
+    )
+    return _declared_task(VerifyitGrader(mode="exact", parameters={"expected": "answer"}), environment)
+
+
+def _plain_task() -> str:
+    return _declared_task(VerifyitGrader(mode="exact", parameters={"expected": "answer"}))
+
+
+def _long_task() -> str:
+    return _declared_task(VerifyitGrader(mode="exact", parameters={"expected": "answer"}), max_turns=256)
+
+
+def _task_source(tmp_path: Path, tasks: tuple[str, ...], filename: str) -> dict:
+    directory = tmp_path / Path(filename).stem
+    directory.mkdir()
+    pq.write_table(pa.table({"task_spec": list(tasks)}), directory / filename)
+    return {
+        "kind": "directory",
+        "uri": str(directory),
+        "identity": "fixture@2026.12.22.1",
+        "local_path": str(directory),
+        "relative_path": filename,
+    }
+
+
+@pytest.mark.parametrize(
+    ("train", "validation", "derived", "turns"),
+    [
+        (
+            _judged_task,
+            None,
+            {"remote_judge": {"base_url": "https://api.together.ai/v1", "api_key_env": "TOGETHER_API_KEY"}},
+            1,
+        ),
+        (_image_task, None, {"daytona": {"api_key_env": "DAYTONA_RL_API_KEY"}}, 128),
+        (
+            _plain_task,
+            _image_task,
+            {"evaluation_backend_options": {"daytona": {"api_key_env": "DAYTONA_EVAL_API_KEY"}}},
+            128,
+        ),
+        (_plain_task, None, {}, 1),
+        (_long_task, None, {}, 256),
+    ],
+    ids=["judge-source", "training-sandbox", "evaluation-sandbox", "neither", "declared-turns"],
+)
+def test_launch_derives_sessions_from_selected_sources(
+    tmp_path: Path, train, validation, derived: dict, turns: int
+) -> None:
+    """The selected task specs decide the judge endpoint, Daytona accounts and turn budget."""
+    raw = raw_launch_config()
+    raw["inputs"]["train_data"] = [_task_source(tmp_path, (train(),), "train.parquet")]
+    if validation is not None:
+        raw["inputs"]["validation_data"] = [_task_source(tmp_path, (validation(),), "validation.parquet")]
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    config = load_launch_config(path)
+    sessions = OmegaConf.to_container(config.skyrl.environment.task_sessions, resolve=True)
+
+    for name, value in derived.items():
+        assert sessions.get(name) == value
+    if "remote_judge" not in derived:
+        assert sessions.get("remote_judge") is None
+    if not derived:
+        assert not sessions.get("daytona")
+        assert not sessions.get("evaluation_backend_options")
+    assert sessions.get("task_spec", {}).get("session", {}).get("max_turns", 1) == turns
+
+
+@pytest.mark.parametrize(
+    ("train", "override", "error"),
+    [
+        (
+            _judged_task,
+            {"base_url": "https://judge.internal/v1", "api_key_env": "TOGETHER_API_KEY"},
+            "must be \\{base_url: https://api.together.ai/v1",
+        ),
+        (lambda: _declared_task(ScriptGrader(argv=("true",), placement=AgentMachine(), judge=JudgeSpec(references=("a",), question="q", model="unserved/judge"))), None, "has no served endpoint"),
+    ],
+    ids=["overriding-endpoint", "unserved-judge-model"],
+)
+def test_launch_rejects_requirements_it_cannot_resolve(tmp_path: Path, train, override, error: str) -> None:
+    """A hand-written endpoint that disagrees with the sources, or one Marin cannot serve, fails at submit."""
+    raw = raw_launch_config()
+    raw["inputs"]["train_data"] = [_task_source(tmp_path, (train(),), "train.parquet")]
+    if override is not None:
+        raw["skyrl"]["environment"] = {"task_sessions": {"remote_judge": override}}
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    with pytest.raises(ValueError, match=error):
         load_launch_config(path)
 
 

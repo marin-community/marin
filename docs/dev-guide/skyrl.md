@@ -687,3 +687,22 @@ failures, token counts, latency, and penalties; `timeouts_judged`,
 effect. `latency_total / calls` is the mean call latency. `max_concurrent`
 (default 4) bounds concurrent calls per worker; a group's admission waits for
 its verdicts.
+
+## Judge-graded task mix
+
+A task whose grader declares a judge mode grades through the same judge
+endpoint as rollout workers. A launch therefore derives
+`environment.task_sessions.remote_judge` from the selected task files' declared
+graders instead of requiring it in the recipe: each row's `TaskSpec` names its
+judge model through `JudgeSpec.model`, and one registry maps a served model to
+its `{base_url, api_key_env}`. Sources that declare no judge derive none.
+
+The same derivation sets the Daytona accounts from the selected sources'
+`environment_requirements`: a training source that needs a hosted machine
+enables `daytona` with `DAYTONA_RL_API_KEY`, an evaluation source with
+`DAYTONA_EVAL_API_KEY`. It also sets the session turn budget from the largest
+`TaskSpec.max_turns` over all selected sources, using the agentic allowance when
+a machine-running source declares none; an explicit budget larger than the
+declared one stays, and a smaller one fails. A recipe that names a different
+judge endpoint or Daytona key than the sources need fails at launch, as does a
+judge model with no served endpoint, before Iris allocates GPUs.
