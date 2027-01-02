@@ -7,10 +7,13 @@ import tempfile
 import equinox as eqx
 import haliax as hax
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 import transformers
 from jax import random
+from levanter.data.text.examples import LmExample
+from levanter.eval import lm_eval_loss
 from levanter.testing.helpers import (  # , check_model_works_with_seqlen
     check_load_config,
     moe_gate_grad_row_norms,
@@ -154,6 +157,40 @@ def test_mixtral_dense_router_gradient_disabled_in_inference():
         rtol=1e-5,
         atol=1e-6,
     )
+
+
+def test_mixtral_eval_loss_excludes_router_aux_loss():
+    Batch = hax.Axis("batch", max(2, len(jax.devices())))
+    Vocab = hax.Axis("vocab", 64)
+    base = dataclasses.replace(_tiny_moe_config(dense_router_gradient=False), num_layers=2)
+    Pos = base.max_Pos
+    input_ids = hax.random.randint(random.PRNGKey(1), (Batch, Pos), 0, Vocab.size)
+    example = LmExample(tokens=input_ids.array, loss_weight=jnp.ones(input_ids.array.shape, dtype=jnp.float32))
+
+    with use_test_mesh():
+        model_aux = MixtralLMHeadModel.init(
+            Vocab, dataclasses.replace(base, lbl_coef=0.5, rzl_coef=0.5), key=random.PRNGKey(0)
+        )
+        model_no_aux = MixtralLMHeadModel.init(
+            Vocab, dataclasses.replace(base, lbl_coef=None, rzl_coef=None), key=random.PRNGKey(0)
+        )
+
+        @eqx.filter_jit
+        def train_loss(model, ex):
+            return model.compute_next_token_loss(ex, reduction=hax.mean)
+
+        @eqx.filter_jit
+        def eval_losses(model, ex):
+            return lm_eval_loss(model, ex, mp=None).losses
+
+        train_aux = float(train_loss(model_aux, example))
+        train_no_aux = float(train_loss(model_no_aux, example))
+        eval_aux = eval_losses(model_aux, example)
+        eval_no_aux = eval_losses(model_no_aux, example)
+
+    assert train_aux > train_no_aux + 1e-4
+    np.testing.assert_allclose(np.asarray(eval_aux), np.asarray(eval_no_aux), rtol=1e-5, atol=1e-6)
+    assert jnp.all(eval_aux[:, -1] == 0)
 
 
 # @skip_if_no_torch

@@ -300,8 +300,15 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         logsumexp_weight: Optional[float] = None,
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
+        include_aux_loss: bool | None = None,
     ) -> jnp.ndarray:
-        """Compute weighted next-token losses, reducing over the requested axes."""
+        """Compute weighted next-token losses, reducing over the requested axes.
+
+        By default (``include_aux_loss=None``), auxiliary model losses (such as MoE router
+        load-balancing losses) are added only when ``reduction is not None``; unreduced
+        per-position losses exclude them. Pass ``include_aux_loss=False`` to exclude auxiliary
+        losses from reduced losses as well.
+        """
         tokens, mask = named_lm_inputs(example, self.Pos, batch_axis)
         return self._loss_from_activations(
             tokens,
@@ -312,6 +319,7 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             logsumexp_weight=logsumexp_weight,
             loss_dtype=loss_dtype,
             logit_soft_cap=logit_soft_cap,
+            include_aux_loss=include_aux_loss,
         )
 
     def next_token_loss_and_metrics(
@@ -331,7 +339,13 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
         logsumexp_weight: Optional[float] = None,
         loss_dtype: Optional[jnp.dtype] = jnp.float32,
         logit_soft_cap: Optional[float] = None,
+        include_aux_loss: bool | None = None,
     ) -> jnp.ndarray:
+        if include_aux_loss is True and reduction is None:
+            raise ValueError(
+                "include_aux_loss=True requires a reduction; scalar auxiliary losses cannot be added to per-position losses"
+            )
+        add_aux_loss = reduction is not None if include_aux_loss is None else include_aux_loss
         activations, aux_loss = split_activations(activations)
         loss = maybe_fused_next_token_loss(
             self.Pos,
@@ -347,5 +361,6 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
             dtype=loss_dtype,
             logit_soft_cap=logit_soft_cap,
         )
-
-        return (loss + aux_loss).array
+        if add_aux_loss:
+            loss = loss + aux_loss
+        return loss.array
