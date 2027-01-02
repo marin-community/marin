@@ -1048,6 +1048,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _kv_axis: Literal["model", "expert"] = eqx.field(static=True, default="model")
 
     @property
+    def has_expert_sharded_kv(self) -> bool:
+        return self._kv_axis == "expert"
+
+    @property
     def inference_cache_axis_resources(self) -> ResourceMapping:
         return {_KV_HEAD_AXIS: self._kv_axis}
 

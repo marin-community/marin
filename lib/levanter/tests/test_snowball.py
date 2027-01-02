@@ -53,6 +53,7 @@ from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.layers.paged_attention import _tpu_v3_available
 from levanter.layers.attention import AttentionMask
 from levanter.layers.rms_norm import RmsNormImplementation
+from levanter.layers.sampler import LogprobMode
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
 from levanter.metrics import ReductionType, fold
@@ -550,13 +551,15 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
-def _paged_generation_requests(n_generations: int) -> list[Request]:
+def _paged_generation_requests(n_generations: int, *, params: SeqDecodingParams | None = None) -> list[Request]:
+    if params is None:
+        params = SeqDecodingParams.default()
     return [
         Request(
             prompt_tokens=prompt,
             request_id=i,
             decode_params=replace(
-                SeqDecodingParams.default(),
+                params,
                 max_num_tokens=jnp.asarray(len(prompt) + _PAGED_GENERATION_TOKENS, dtype=jnp.int32),
             ),
             n_generations=n_generations,
@@ -580,6 +583,7 @@ def test_snowball_padded_expert_kv_matches_replicated_heads(unroll):
         max_seqs_in_prefill=4,
         max_prefill_size=12,
         compute_dtype=jnp.float32,
+        logprob_mode=LogprobMode.POLICY if unroll else LogprobMode.BEHAVIOR,
     )
     with use_cpu_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=4)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17)).with_paged_attention(
@@ -587,7 +591,8 @@ def test_snowball_padded_expert_kv_matches_replicated_heads(unroll):
         )
         if unroll:
             model = model.with_unrolled_decode()
-        requests = _paged_generation_requests(n_generations=1)
+        params = replace(SeqDecodingParams.default(), temperature=jnp.float32(0.7), top_p=jnp.float32(0.8))
+        requests = _paged_generation_requests(n_generations=1, params=params)
         replicated = InferenceEngine.from_model_with_config(model, tokenizer=None, config=serving, axis_resources={})
         sharded = InferenceEngine.from_model_with_config(
             model.with_expert_sharded_kv(), tokenizer=None, config=serving, axis_resources={}
