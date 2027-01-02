@@ -116,6 +116,7 @@ from taskcompendium.models import (
     ExitCodeReward,
     FileReward,
     GraderMachine,
+    NoGrader,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
@@ -441,6 +442,72 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
     assert sum(row["grading"]["score"] == 1 for row in samples) == 8
     assert sum((row["doc_id"], row["trial_id"]) == (completed["doc_id"], completed["trial_id"]) for row in samples) == 1
     assert calls == 15
+
+
+def convert_ungraded(row: RawRow, _context: ConversionContext):
+    task = exact_answer_task(row, prompt=row.data["question"], answers=("red",), ignore_case=False)
+    return task.model_copy(update={"grader": NoGrader(reason="Graded in a later pass"), "tags": ("eval",)})
+
+
+@pytest.fixture
+def ungraded_corpus(tmp_path):
+    client = LocalClient()
+    source = tmp_path / "ungraded"
+    source.mkdir()
+    (source / "rows.jsonl").write_text(
+        "".join(json.dumps({"question": f"ungraded/{index}"}) + "\n" for index in range(2))
+    )
+    recipe = SourceRecipe(
+        name="ungraded",
+        version="1",
+        source=SourceFiles("ungraded", "pinned", ("rows.jsonl",), SourceFormat.JSONL),
+        convert=convert_ungraded,
+        rubric=None,
+        controls=None,
+        intended_use=IntendedUse.EVAL,
+    )
+    protocol = EvaluationProtocol(
+        benchmark="ungraded",
+        version="1",
+        operation="chat_generation",
+        sampling=Sampling(temperature=0.7, top_p=1, top_k=None, max_tokens=8, stop=(), chat_template_kwargs={}),
+        trials=TrialPolicy(count=1, seed=None),
+        metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
+        primary_metric="accuracy",
+        summary=SummaryKind.MEAN,
+    )
+    output = tmp_path / "ungraded-published"
+    try:
+        with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
+            publish_evaluation_corpus(
+                recipe, protocol, partial(chat_item, response_selection="final_only"), context, str(source), str(output)
+            )
+    finally:
+        client.shutdown()
+    return (str(output),)
+
+
+@pytest.mark.asyncio
+async def test_a_task_without_a_grader_completes_its_rollout_and_is_not_retried(tmp_path, ungraded_corpus, run_config):
+    calls = 0
+
+    async def model(_request):
+        nonlocal calls
+        calls += 1
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    output = str(tmp_path / "ungraded-results")
+    await run_evaluation(ungraded_corpus, output, run_config, model)
+
+    attempts = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert {(row["outcome"], row["error"]) for row in attempts} == {("graded", None)}
+    samples = list(ReadView(output).iter_rows(ARCHIVE_SAMPLES_TABLE))
+    assert {row["grading"]["score"] for row in samples} == {None}
+    assert samples[0]["output"] == "red"
+
+    await run_evaluation(ungraded_corpus, output, run_config, model)
+
+    assert calls == 2
 
 
 def convert_mixed_row(row: RawRow, _context: ConversionContext):

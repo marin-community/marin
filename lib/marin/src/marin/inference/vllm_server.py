@@ -326,7 +326,9 @@ class IsolatedCudaVllm:
                 streamer_requirement="runai-model-streamer[s3]==0.16.1",
                 streamer_memory_limit=_MARIN_FORK_STREAMER_MEMORY_LIMIT,
                 torch_backend=self.release.torch_backend,
-                toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[self.release.torch_backend],
+                toolchain_version=(
+                    self.release.cuda_toolchain_version or CUDA_TOOLCHAIN_VERSION_BY_BACKEND[self.release.torch_backend]
+                ),
                 torch_install_args=(
                     "--index",
                     f"{_PYTORCH_WHEEL_INDEX_BASE}/{self.release.torch_backend}",
