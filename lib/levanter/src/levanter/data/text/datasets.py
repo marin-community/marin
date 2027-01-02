@@ -16,7 +16,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from draccus import ChoiceRegistry, field
-from haliax import Axis
 from jaxtyping import PRNGKeyArray
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.timing import log_time
@@ -160,13 +159,11 @@ class CausalLmDataset(MappedAsyncDataset[TokenSeqDict, LmExample]):
     def __init__(
         self,
         dataset: AsyncDataset[TokenSeqDict],
-        Pos: Axis,
         *,
         eos_id: int | None = None,
         block_cross_document_attention: bool = True,
     ):
         self.dataset = dataset
-        self.Pos = Pos
         self.eos_id = eos_id
         self.block_cross_document_attention = block_cross_document_attention
 
@@ -214,7 +211,6 @@ class PrebuiltLmDataset(MappedAsyncDataset[dict, LmExample]):
     def __init__(
         self,
         dataset: AsyncDataset[dict],
-        Pos: Axis,
         *,
         input_ids_key: str,
         loss_weights_key: str | None,
@@ -223,7 +219,6 @@ class PrebuiltLmDataset(MappedAsyncDataset[dict, LmExample]):
         block_cross_document_attention: bool = True,
     ):
         self.dataset = dataset
-        self.Pos = Pos
         self.eos_id = eos_id
         self.block_cross_document_attention = block_cross_document_attention
         self.input_ids_key = input_ids_key
@@ -441,7 +436,7 @@ def _resolve_pack_config(
     """Resolve a ``pack`` value to ``(max_segments_per_example, slice_strategy)``.
 
     A falsy value (``False``/``0``) selects one document per example, padded to
-    ``Pos``, with over-long documents raising instead of being silently truncated.
+    ``seq_len``, with over-long documents raising instead of being silently truncated.
     ``True`` packs up to 64 documents per example; an integer packs up to that many.
     ``packed_slice_strategy`` applies only to the packing branches -- the
     one-document-per-example case always raises.
@@ -459,7 +454,7 @@ class PackedTokenDataset(MappedAsyncDataset[tuple[dict, dict], LmExample]):
     def __init__(
         self,
         cache: TreeCache[dict],
-        Pos: Axis,
+        seq_len: int,
         max_segments_per_example: int = 64,
         slice_strategy: Literal["left", "right", "raise", "drop"] = "left",
         loss_weights_key: str | None = None,
@@ -468,12 +463,11 @@ class PackedTokenDataset(MappedAsyncDataset[tuple[dict, dict], LmExample]):
     ):
         self.packed: GreedyPrepackedDataset[dict] = GreedyPrepackedDataset(
             cache.jagged_array_tree(),
-            Pos.size,
+            seq_len,
             max_segments_per_example=max_segments_per_example,
             slice_strategy=slice_strategy,
             lookahead_window=lookahead_window,
         )
-        self.Pos = Pos
         self.block_cross_document_attention = block_cross_document_attention
         self.loss_weights_key = loss_weights_key
 
@@ -524,7 +518,7 @@ class ChatDataset(MappedAsyncDataset[tuple[ProcessedChatDict, ProcessedChatDict]
     def __init__(
         self,
         cache: TreeCache[ProcessedChatDict],
-        Pos: Axis,
+        seq_len: int,
         max_segments_per_example: int = 64,
         slice_strategy: Literal["left", "right", "raise", "drop"] = "left",
         mask_user_turns: bool = True,
@@ -533,12 +527,11 @@ class ChatDataset(MappedAsyncDataset[tuple[ProcessedChatDict, ProcessedChatDict]
     ):
         self.packed: GreedyPrepackedDataset[ProcessedChatDict] = GreedyPrepackedDataset(
             cache.jagged_array_tree(),
-            Pos.size,
+            seq_len,
             max_segments_per_example=max_segments_per_example,
             slice_strategy=slice_strategy,
             lookahead_window=lookahead_window,
         )
-        self.Pos = Pos
         self.block_cross_document_attention = block_cross_document_attention
 
         sharding = _single_cpu_sharding()
@@ -572,7 +565,7 @@ class ChatDataset(MappedAsyncDataset[tuple[ProcessedChatDict, ProcessedChatDict]
 
 def dataset_for_component(
     component: DatasetComponent,
-    Pos: Axis,
+    seq_len: int,
     cache: TreeCache[dict],
     *,
     eos_id: int | None,
@@ -590,7 +583,7 @@ def dataset_for_component(
         max_segments, slice_strategy = _resolve_pack_config(pack)
         dataset = PackedTokenDataset(
             cache,
-            Pos,
+            seq_len,
             max_segments_per_example=max_segments,
             slice_strategy=slice_strategy,
             lookahead_window=component.pack_lookahead_window,
@@ -611,15 +604,14 @@ def dataset_for_component(
             max_segments, slice_strategy = _resolve_pack_config(pack)
             return PackedTokenDataset(
                 cache,
-                Pos,
+                seq_len,
                 max_segments_per_example=max_segments,
                 slice_strategy=slice_strategy,
                 block_cross_document_attention=block_cross_document_attention,
                 lookahead_window=component.pack_lookahead_window,
             )
         return CausalLmDataset(
-            PaddedTokenSeqDataset(cache, Pos.size) if remainder == "pad" else TokenSeqDataset(cache, Pos.size),
-            Pos,
+            PaddedTokenSeqDataset(cache, seq_len) if remainder == "pad" else TokenSeqDataset(cache, seq_len),
             eos_id=eos_id,
             block_cross_document_attention=block_cross_document_attention,
         )
@@ -628,7 +620,7 @@ def dataset_for_component(
         max_segments, slice_strategy = _resolve_pack_config(pack, packed_slice_strategy=fmt.slice_strategy)
         return ChatDataset(
             cache,
-            Pos,
+            seq_len,
             max_segments_per_example=max_segments,
             slice_strategy=slice_strategy,
             mask_user_turns=fmt.mask_user_turns,
@@ -640,7 +632,6 @@ def dataset_for_component(
             raise ValueError("pack_lookahead_window is not supported for prebuilt datasets.")
         return PrebuiltLmDataset(
             cache,
-            Pos,
             input_ids_key=fmt.input_ids_key,
             loss_weights_key=fmt.loss_weights_key,
             loss_weight_transform=fmt.loss_weight_transform,
@@ -974,7 +965,7 @@ class LmDataConfig:
             return weights.get(name, 0) > 0
         return any(w.get(name, 0) > 0 for _, w in weights)
 
-    def build_token_datasets(self, caches: Mapping[str, TreeCache[dict]], Pos: Axis, *, split: str):
+    def build_token_datasets(self, caches: Mapping[str, TreeCache[dict]], seq_len: int, *, split: str):
         datasets: dict[str, AsyncDataset[LmExample]] = {}
         for name, component in self.components.items():
             if split == "train" and not self._has_nonzero_weight(name):
@@ -1001,7 +992,7 @@ class LmDataConfig:
                         continue
                     child_datasets[child_name] = dataset_for_component(
                         child,
-                        Pos,
+                        seq_len,
                         cache,
                         eos_id=self.the_tokenizer.eos_token_id,
                         block_cross_document_attention=self.block_cross_document_attention,
@@ -1027,11 +1018,10 @@ class LmDataConfig:
                     statistics=cell_stats,
                     chunk_rows=stats.chunk_rows,
                 )
-                for bucket in _length_bucket_weights(component, Pos.size):
-                    token_dataset = LengthBucketTokenSeqDataset(index, Pos.size, bucket=bucket)
+                for bucket in _length_bucket_weights(component, seq_len):
+                    token_dataset = LengthBucketTokenSeqDataset(index, seq_len, bucket=bucket)
                     datasets[f"{name}/{bucket}"] = CausalLmDataset(
                         token_dataset,
-                        Pos,
                         eos_id=self.the_tokenizer.eos_token_id,
                         block_cross_document_attention=self.block_cross_document_attention,
                     )
@@ -1048,7 +1038,7 @@ class LmDataConfig:
 
             datasets[name] = dataset_for_component(
                 component,
-                Pos,
+                seq_len,
                 cache,
                 eos_id=self.the_tokenizer.eos_token_id,
                 block_cross_document_attention=self.block_cross_document_attention,
@@ -1059,27 +1049,29 @@ class LmDataConfig:
 
     def train_mixture(
         self,
-        Pos: Axis,
+        seq_len: int,
         batch_schedule: BatchSchedule,
         *,
         key: PRNGKeyArray,
     ) -> MixtureDataset[LmExample]:
         """Return the training mixture, with each source's start offset when ``prior_context_phases`` is set."""
         mix_key, shuffle_key = jax.random.split(key)
-        weights = self._training_weights(Pos.size)
+        weights = self._training_weights(seq_len)
         if isinstance(weights, list):
             weights = rescale_mixture_schedule_for_batch_schedule(
                 weights, batch_schedule, start_step=self.mixture_start_step or 0
             )
         initial_batch_size = batch_schedule.batch_size_at_step(0)
-        datasets, doc_caches = self._train_sets_and_caches(Pos, key=shuffle_key, initial_batch_size=initial_batch_size)
+        datasets, doc_caches = self._train_sets_and_caches(
+            seq_len, key=shuffle_key, initial_batch_size=initial_batch_size
+        )
         start_offsets = (
-            self._prior_context_phase_offsets(datasets, doc_caches, Pos.size, batch_schedule, weights, mix_key)
+            self._prior_context_phase_offsets(datasets, doc_caches, seq_len, batch_schedule, weights, mix_key)
             if self.prior_context_phases
             else None
         )
         if start_offsets is not None:
-            logger.info("Context-switch start offsets, in %d-token sequences per source: %s", Pos.size, start_offsets)
+            logger.info("Context-switch start offsets, in %d-token sequences per source: %s", seq_len, start_offsets)
         return MixtureDataset(
             datasets=datasets,
             weights=weights,
@@ -1188,7 +1180,7 @@ class LmDataConfig:
 
     def train_sets(
         self,
-        Pos: Axis,
+        seq_len: int,
         *,
         initial_batch_size: int | None = None,
         key: PRNGKeyArray,
@@ -1201,18 +1193,18 @@ class LmDataConfig:
             raise ValueError(
                 "prior_context_phases need per-source start offsets; build training data with train_mixture"
             )
-        datasets, _ = self._train_sets_and_caches(Pos, initial_batch_size=initial_batch_size, key=key)
+        datasets, _ = self._train_sets_and_caches(seq_len, initial_batch_size=initial_batch_size, key=key)
         return datasets
 
     def _train_sets_and_caches(
         self,
-        Pos: Axis,
+        seq_len: int,
         *,
         initial_batch_size: int | None = None,
         key: PRNGKeyArray,
     ) -> tuple[dict[str, AsyncDataset[LmExample]], dict[str, TreeCache[dict]]]:
         doc_caches = self.build_caches("train")
-        datasets = self.build_token_datasets(doc_caches, Pos, split="train")
+        datasets = self.build_token_datasets(doc_caches, seq_len, split="train")
 
         if self.num_validation_sequences is not None:
             for name, ds in datasets.items():
@@ -1274,13 +1266,13 @@ class LmDataConfig:
 
         return datasets, doc_caches
 
-    def validation_sets(self, Pos: Axis) -> dict[str, AsyncDataset[LmExample]]:
+    def validation_sets(self, seq_len: int) -> dict[str, AsyncDataset[LmExample]]:
         doc_caches = self.build_caches("validation")
-        validation_datasets = self.build_token_datasets(doc_caches, Pos, split="validation")
+        validation_datasets = self.build_token_datasets(doc_caches, seq_len, split="validation")
 
         if self.num_validation_sequences is not None:
             train_doc_caches = self.build_caches("train")
-            train_datasets = self.build_token_datasets(train_doc_caches, Pos, split="train")
+            train_datasets = self.build_token_datasets(train_doc_caches, seq_len, split="train")
 
             for name, num_sequences in self.num_validation_sequences.items():
                 _, val_ds = _split_into_trainval_sets(
@@ -1467,9 +1459,9 @@ class LmDataConfig:
                 sources[name] = comp.source
         return sources
 
-    def tagged_eval_sets(self, Pos: Axis) -> list[tuple[AsyncDataset[LmExample], list[str]]]:
+    def tagged_eval_sets(self, seq_len: int) -> list[tuple[AsyncDataset[LmExample], list[str]]]:
         """Return validation examples with component tags and dataset names."""
-        eval_sets = self.validation_sets(Pos)
+        eval_sets = self.validation_sets(seq_len)
         tagged = []
         for name, ds in eval_sets.items():
             tags = (self.components[name].tags or []) + [name]
@@ -1494,7 +1486,6 @@ def count_corpus_sizes(
 ) -> dict:
     stats: dict[str, int | float] = {}
     train_caches = config.build_caches("train")
-    Pos = Axis("position", seq_len)
 
     weights: dict[str, float]
     if isinstance(config.train_weights, list):
@@ -1514,7 +1505,7 @@ def count_corpus_sizes(
         stats[f"{metric_prefix}total_docs"] = cache.flat_field_num_rows(token_key)
         train_set = dataset_for_component(
             component,
-            Pos,
+            seq_len,
             cache,
             eos_id=None,
             block_cross_document_attention=config.block_cross_document_attention,
@@ -1544,7 +1535,7 @@ def count_corpus_sizes(
         stats[f"{metric_prefix}total_docs"] = cache.flat_field_num_rows(token_key)
         validation_set = dataset_for_component(
             component,
-            Pos,
+            seq_len,
             cache,
             eos_id=None,
             block_cross_document_attention=config.block_cross_document_attention,

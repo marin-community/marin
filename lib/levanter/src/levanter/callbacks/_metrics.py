@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import collections
-import copy
 import logging as pylogging
 import statistics
 from dataclasses import dataclass
@@ -16,7 +15,7 @@ from tqdm_loggable.auto import tqdm
 from tqdm_loggable.tqdm_logging import tqdm_logging
 
 import levanter.tracker
-from levanter.callbacks import StepInfo
+from levanter.callbacks._core import Callback, ProgressEvent, StepInfo
 from levanter.schedule import BatchSchedule
 from levanter.tracker import log_optimizer_hyperparams
 from levanter.tracker.helpers import jnp_to_python
@@ -209,21 +208,23 @@ def log_performance_stats(
     return log_performance_stats
 
 
-def pbar_logger(iterable=None, desc="train", **tqdm_mkwargs):
-    kwargs = copy.copy(tqdm_mkwargs)
-    if "desc" not in kwargs:
-        kwargs["desc"] = desc
-    if "iterable" not in kwargs:
-        kwargs["iterable"] = iterable
+class _ProgressBar(Callback):
+    def __init__(self, bar):
+        self.bar = bar
 
+    def on_step(self, info: StepInfo, force: bool = False):
+        self.bar.update(info.next_step - self.bar.n)
+        self.bar.set_postfix(loss=jnp_to_python(info.loss))
+
+    def on_event(self, event: ProgressEvent) -> None:
+        if event == ProgressEvent.TRAINING_FINISHED:
+            self.bar.close()
+
+
+def pbar_logger(iterable=None, desc="train", **kwargs) -> Callback:
+    """Log progress and close the bar while the run's log directory is still available."""
     _tqdm_logging_one_time_setup()
-    pbar = tqdm(**kwargs)
-
-    def update_pbar(step: StepInfo):
-        pbar.update(step.next_step - pbar.n)
-        pbar.set_postfix(loss=jnp_to_python(step.loss))
-
-    return update_pbar
+    return _ProgressBar(tqdm(iterable=iterable, desc=desc, **kwargs))
 
 
 _did_tqdm_logging_one_time_setup = False

@@ -23,8 +23,8 @@ from transformers import PreTrainedTokenizerBase
 from transformers import PretrainedConfig as HfConfig
 from transformers import LlamaConfig as HfLlamaConfig
 
-from levanter.compat.hf_checkpoints import HfLmCheckpointConverter, RepoRef
-from levanter.compat.hf_config import hf_rope_config
+from levanter.compat.hf_checkpoints import HfLmCheckpointConverter
+from levanter.compat.hf_config import RepoRef, hf_rope_config
 from levanter.data.text.examples import LmExample
 from levanter.data.text.named_examples import grug_attention_mask_from_named
 from levanter.grug.attention import AttentionMask as RawAttentionMask
