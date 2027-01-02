@@ -16,7 +16,7 @@ from dataclasses import asdict
 
 from finestore.rl.status_taxonomy import DataRestriction
 from pydantic import ValidationError
-from taskcompendium.convert.answers import source_defect, unsupported
+from taskcompendium.convert.answers import instruction_constraints, source_defect, unsupported
 from taskcompendium.convert.script_grader import script_package
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.models import ConversationInput, StatedFormat, TaskSpec, TextMessage
@@ -70,10 +70,7 @@ def constraint_bundle(value: str) -> dict:
 
 def constraints(bundle: dict) -> tuple[Constraint, ...]:
     """The verifyit constraints for one bundle, refusing every instruction verifyit cannot resolve."""
-    built = tuple(
-        Constraint(name, {key: value for key, value in (argument or {}).items() if value is not None})
-        for name, argument in zip(bundle["instruction_id"], bundle["kwargs"], strict=True)
-    )
+    built = instruction_constraints(bundle["instruction_id"], bundle["kwargs"])
     resolve_checks(built)
     return built
 
