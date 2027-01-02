@@ -829,15 +829,16 @@ def test_openai_generation_reports_stop_at_the_token_limit(greedy_client, chat):
     assert [choice["finish_reason"] for choice in stopped.json()["choices"]] == ["stop", "stop"]
 
 
-def test_openai_token_batch_returns_exact_choices_and_sampled_scores(greedy_client):
-    prompts = [[18, 7, 3, 18], [7, 18]]
+def test_openai_token_batch_returns_exact_choices_and_sampled_scores(test_client):
+    client, _ = test_client
+    prompts = [[18, 7, 3, 18], [7, 15]]
     options = {
         "max_tokens": 2,
         "temperature": 0,
         "seed": 17,
         "expected_logprob_mode": "behavior",
     }
-    response = greedy_client.post(
+    response = client.post(
         "/v1/completions",
         json={"model": TEST_MODEL_NAME, "prompt": prompts, "return_token_ids": True, "logprobs": 0, **options},
     )
@@ -845,8 +846,10 @@ def test_openai_token_batch_returns_exact_choices_and_sampled_scores(greedy_clie
     payload = response.json()
     assert payload["usage"]["prompt_tokens"] == sum(map(len, prompts))
     assert [choice["index"] for choice in payload["choices"]] == [0, 1]
+    first, second = payload["choices"]
+    assert first["logprobs"]["token_logprobs"] != second["logprobs"]["token_logprobs"]
     for prompt, choice in zip(prompts, payload["choices"], strict=True):
-        single = greedy_client.post(
+        single = client.post(
             "/v1/completions",
             json={"model": TEST_MODEL_NAME, "prompt": prompt, "return_token_ids": True, "logprobs": 0, **options},
         )
