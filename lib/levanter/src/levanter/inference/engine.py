@@ -330,16 +330,16 @@ class GenState(eqx.Module):
         """
         window_pages = self.window_pages
         if window_pages is None:
-            logits, cache = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)
+            decoded = model.decode(tokens, self.cache, batch, pos_ids, logit_positions=sample_indices)
         else:
             assert isinstance(model, SnowballLMHeadModel)
             window_pages, window_batch = window_pages.remap(decode_state.sequences, batch)
-            logits, cache = model.decode(
+            decoded = model.decode(
                 tokens, self.cache, batch, pos_ids, logit_positions=sample_indices, window_batch=window_batch
             )
-        if sample_indices is not None:
-            logits = hax.shard(logits, {})
-        return dataclasses.replace(self, cache=cache, window_pages=window_pages), logits
+        state = dataclasses.replace(self, cache=decoded.cache, window_pages=window_pages)
+        logits = decoded.logits if sample_indices is None else hax.shard(decoded.logits, {})
+        return state, logits
 
     def clone_sequence(
         self,
