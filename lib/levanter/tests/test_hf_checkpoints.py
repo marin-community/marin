@@ -52,10 +52,11 @@ from levanter.compat.hf_checkpoints import (
     VisionModelWithHfSerializationMixin,
     HfLmCheckpointConverter,
     HfVisionCheckpointConverter,
-    RepoRef,
     _causal_lm_architecture_name,
     _convert_to_jnp,
 )
+from levanter.compat.hf_config import RepoRef
+from levanter.compat.hf_hub import load_tokenizer
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
 from levanter.models.qwen import Qwen3Config
 from levanter.grug.sharding import compact_grug_mesh
@@ -1056,5 +1057,5 @@ def test_from_hf_loads_the_named_tokenizer_for_a_tokenizer_free_checkpoint(tmp_p
 
     converter = HfLmCheckpointConverter.from_hf(str(weights), tokenizer=str(local_gpt2_tokenizer_path))
 
-    named_tokenizer = hf_checkpoints.load_tokenizer(str(local_gpt2_tokenizer_path))
+    named_tokenizer = load_tokenizer(str(local_gpt2_tokenizer_path))
     assert converter.Vocab.size == len(named_tokenizer)

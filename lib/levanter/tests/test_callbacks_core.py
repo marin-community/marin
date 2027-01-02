@@ -15,6 +15,7 @@ from levanter.callbacks import JitCallback, LambdaCallback
 from levanter.checkpoint import CheckpointerConfig, latest_checkpoint_path, load_checkpoint
 from rigging.filesystem.storage_path import StoragePath
 from levanter.tracker import NoopConfig
+from levanter.named_training import NamedTrainingLayout
 from levanter.trainer import Trainer, TrainerConfig
 
 
@@ -81,7 +82,9 @@ def test_trainer_hooks_follow_completed_updates(tmp_path, every):
         require_accelerator=False,
         checkpointer=CheckpointerConfig(base_path=str(tmp_path)),
     )
-    trainer = Trainer(config, optax.sgd(0.25), loss_fn, add_default_hooks=False)
+    trainer = Trainer(
+        config, optax.sgd(0.25), loss_fn, layout=NamedTrainingLayout.from_config(config), add_default_hooks=False
+    )
 
     @trainer.add_hook(every=every)
     def record_step(info):
@@ -118,7 +121,7 @@ def test_trainer_final_hook_keeps_completed_permanent_checkpoint_without_rewriti
     def loss_fn(model, examples, *, key):
         return jnp.mean((model - examples.array) ** 2)
 
-    trainer = Trainer(config, optax.sgd(0.25), loss_fn)
+    trainer = Trainer(config, optax.sgd(0.25), loss_fn, layout=NamedTrainingLayout.from_config(config))
     write_text = StoragePath.write_text
 
     def reject_manifest_write(path, data, **kwargs):

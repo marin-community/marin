@@ -1,0 +1,179 @@
+{
+ "upstream": "SWE-bench-Live/MultiLang",
+ "revision": "dd79647e74fd1db6297b636edbed3a528bf0ef05",
+ "contributor_handle": "@HEYWEIREN",
+ "contributor_source": "marin-community/marin#13908 candidate comment, 2026-12-30T17:51Z",
+ "screening": "Every candidate repository was screened at the earliest base_commit its rows name, and again at each later commit, against its own licence file; the most restrictive verdict decides. A dual SPDX offer is permissive when one alternative is. The contributor's candidate list and licence verdicts were not used.",
+ "languages": [
+  {
+   "split": "c",
+   "tag": "language:c",
+   "suffixes": [
+    ".c"
+   ],
+   "contributor_candidates": 38,
+   "raw_rows": 111,
+   "language_rows": 84,
+   "retained_rows": 41,
+   "banned_repositories": {
+    "capstone-engine/capstone": "no licence file at the pinned commit",
+    "redis/redis": "SSPL copyleft or source-available terms in LICENSE.txt",
+    "rizinorg/rizin": "GPL copyleft or source-available terms in COPYING",
+    "rsyslog/rsyslog": "GPL copyleft or source-available terms in COPYING",
+    "xroche/httrack": "GPL copyleft or source-available terms in COPYING"
+   },
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 6,
+    "memory_mb": 24576,
+    "storage_mb": null,
+    "required_backend": "local"
+   }
+  },
+  {
+   "split": "rust",
+   "tag": "language:rust",
+   "suffixes": [
+    ".rs"
+   ],
+   "contributor_candidates": 149,
+   "raw_rows": 171,
+   "language_rows": 160,
+   "retained_rows": 147,
+   "banned_repositories": {
+    "ProvableHQ/leo": "unrecognised licence text in LICENSE.md at the pinned commit",
+    "eza-community/eza": "EUPL copyleft or source-available terms in LICENSE.txt",
+    "gitbutlerapp/gitbutler": "FSL copyleft or source-available terms in LICENSE.md",
+    "jtroo/kanata": "LGPL copyleft or source-available terms in LICENSE",
+    "notify-rs/notify": "no licence file at the pinned commit",
+    "rust-lang/mdBook": "MPL-2.0 copyleft or source-available terms in LICENSE",
+    "servo/servo": "MPL-2.0 copyleft or source-available terms in LICENSE",
+    "sinelaw/fresh": "GPL copyleft or source-available terms in LICENSE"
+   },
+   "offline_unrunnable": {
+    "rust-lang__rust-analyzer-22855": "the golden control reported 'could not connect to server' while graded offline"
+   },
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
+  },
+  {
+   "split": "java",
+   "tag": "language:java",
+   "suffixes": [
+    ".java"
+   ],
+   "contributor_candidates": 140,
+   "raw_rows": 160,
+   "language_rows": 157,
+   "retained_rows": 132,
+   "banned_repositories": {
+    "AntennaPod/AntennaPod": "GPL copyleft or source-available terms in LICENSE",
+    "OpenLiberty/open-liberty": "EPL copyleft or source-available terms in LICENSE",
+    "TeamNewPipe/NewPipeExtractor": "GPL copyleft or source-available terms in LICENSE",
+    "agentscope-ai/agentscope-java": "no licence file at the pinned commit",
+    "checkstyle/checkstyle": "LGPL copyleft or source-available terms in LICENSE",
+    "gwtproject/gwt": "no licence file at the pinned commit",
+    "jacoco/jacoco": "unrecognised licence text in LICENSE.md at the pinned commit",
+    "javaparser/javaparser": "LGPL in LICENSE",
+    "jetty/jetty.project": "EPL copyleft or source-available terms in LICENSE",
+    "junit-team/junit-framework": "EPL copyleft or source-available terms in LICENSE.md",
+    "mc1arke/sonarqube-community-branch-plugin": "LGPL copyleft or source-available terms in LICENSE",
+    "openhab/openhab-addons": "EPL copyleft or source-available terms in LICENSE",
+    "portfolio-performance/portfolio": "EPL copyleft or source-available terms in LICENSE",
+    "stleary/JSON-java": "unrecognised licence text in LICENSE at the pinned commit"
+   },
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
+  },
+  {
+   "split": "cs",
+   "tag": "language:csharp",
+   "suffixes": [
+    ".cs"
+   ],
+   "contributor_candidates": 123,
+   "raw_rows": 136,
+   "language_rows": 129,
+   "retained_rows": 124,
+   "banned_repositories": {
+    "Kareadita/Kavita": "GPL copyleft or source-available terms in LICENSE",
+    "Megabit/Blazorise": "unrecognised licence text in LICENSE.md at the pinned commit",
+    "Ombi-app/Ombi": "GPL copyleft or source-available terms in LICENSE"
+   },
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
+  },
+  {
+   "split": "go",
+   "tag": "language:go",
+   "suffixes": [
+    ".go"
+   ],
+   "contributor_candidates": 121,
+   "raw_rows": 138,
+   "language_rows": 132,
+   "retained_rows": 121,
+   "banned_repositories": {
+    "Gentleman-Programming/gentle-ai": "no licence file at the pinned commit",
+    "bpg/terraform-provider-proxmox": "MPL-2.0 copyleft or source-available terms in LICENSE",
+    "charmbracelet/crush": "FSL copyleft or source-available terms in LICENSE",
+    "chenhg5/cc-connect": "no licence file at the pinned commit",
+    "coder/coder": "AGPL-3.0 copyleft or source-available terms in LICENSE",
+    "ethereum/go-ethereum": "GPL copyleft or source-available terms in COPYING",
+    "go-vikunja/vikunja": "AGPL-3.0 copyleft or source-available terms in LICENSE",
+    "nextlevelbuilder/goclaw": "Creative Commons share-alike or non-commercial terms in LICENSE",
+    "redpanda-data/connect": "no licence file at the pinned commit",
+    "zitadel/zitadel": "AGPL-3.0 copyleft or source-available terms in LICENSE"
+   },
+   "offline_unrunnable": {
+    "netbirdio__netbird-3970": "the graded go test produced no resolving result with the module cache the offline rebuild leaves"
+   },
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
+  },
+  {
+   "split": "js",
+   "tag": "language:javascript",
+   "suffixes": [
+    ".js",
+    ".jsx",
+    ".cjs",
+    ".mjs"
+   ],
+   "contributor_candidates": 89,
+   "raw_rows": 108,
+   "language_rows": 91,
+   "retained_rows": 89,
+   "banned_repositories": {
+    "MultiQC/MultiQC": "GPL copyleft or source-available terms in LICENSE",
+    "code-charity/youtube": "AGPL in LICENSE"
+   },
+   "offline_unrunnable": {},
+   "environment": {
+    "cpus": 4,
+    "memory_mb": 8192,
+    "storage_mb": 10240,
+    "required_backend": null
+   }
+  }
+ ],
+ "environment_note": "The C++ split declares the Shellbox LOCAL shape COORD-0855-atlas requires for rows that need more than 8 GiB: 6 vCPU and 24 GiB of memory inside an Iris CPU pod, with storage left unset until #14048 lands. Every other split declares the Daytona sandbox ceiling of 4 vCPU / 8 GiB / 10 GiB. The C split moves to the same LOCAL shape because its control evidence is capacity-shaped \u2014 a full 10 GiB disk and truncated build logs \u2014 rather than a parser or source defect."
+}

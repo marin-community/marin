@@ -5,17 +5,16 @@ import asyncio
 import functools
 import logging
 import warnings
+from enum import StrEnum
 from typing import List, Mapping, Sequence, Tuple, TypeVar
 
 import jax
 import numpy as np
 from jaxtyping import PRNGKeyArray
 
-from haliax.util import StringHolderEnum
-from levanter.utils.mesh import local_cpu_mesh
-
 from levanter.data.dataset import AsyncDataset
 from levanter.schedule import BatchSchedule
+from levanter.utils.mesh import local_cpu_mesh
 from levanter.utils.thread_utils import blocking_wait, future_from_value
 
 logger = logging.getLogger(__name__)
@@ -25,7 +24,7 @@ _INTEGER_ALLOCATION_TOLERANCE = 1e-9
 T = TypeVar("T")
 
 
-class StopStrategy(metaclass=StringHolderEnum):
+class StopStrategy(StrEnum):
     FIRST_STOP_STRATEGY = "first_exhausted"
     ALL_STOP_STRATEGY = "all_exhausted"
     RESTART_STRATEGY = "restart"
@@ -125,7 +124,7 @@ class MixtureDataset(AsyncDataset[T]):
             else:
                 self.key = jax.device_put(jax.device_get(key))
 
-        if stop_strategy not in StopStrategy:  # type: ignore
+        if stop_strategy not in StopStrategy:
             raise ValueError(f"Stop strategy {stop_strategy} is not supported.")
         self.stop_strategy = stop_strategy
 
