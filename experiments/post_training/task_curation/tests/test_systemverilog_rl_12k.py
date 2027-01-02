@@ -86,13 +86,16 @@ def test_a_mutant_that_survives_a_passing_testbench_is_not_killed():
 def test_repair_task_installs_the_maintained_script_and_keeps_the_case():
     published = _published_task(grader=PUBLISHED_GRADER.read_bytes())
     repaired = systemverilog_rl_12k.repair_task(published.model_dump_json())
+    task = repaired.task
 
-    verifier = {resource.path: resource_bytes(resource) for resource in repaired.resources.verifier}
+    verifier = {resource.path: resource_bytes(resource) for resource in task.resources.verifier}
     assert verifier["grade.py"] == systemverilog_rl_12k.GRADE_SCRIPT.read_bytes()
     assert verifier["case.json.gz"] == CASE
-    assert repaired.grader == published.grader
-    assert repaired.context == published.context
-    assert repaired.output_paths == published.output_paths
+    assert task.grader == published.grader
+    assert task.context == published.context
+    assert task.output_paths == published.output_paths
+    assert [change.field for change in repaired.changes] == ["resources.verifier.grade.py"]
+    assert repaired.changes[0].original == systemverilog_rl_12k.PUBLISHED_GRADER_SHA256
 
 
 def test_repair_task_refuses_a_task_whose_grade_script_moved():
@@ -185,7 +188,7 @@ def test_the_pinned_defect_is_dropped_from_the_rows_the_import_admits(tmp_path, 
 
     admitted = prebuilt._canonical_rows(path, cohort, systemverilog_rl_12k.repair_task)
 
-    assert [task.id for task, _ in admitted] == ["ai_institute_bsc_systemverilog_rl_12k:9"]
+    assert [item.task.id for item, _ in admitted] == ["ai_institute_bsc_systemverilog_rl_12k:9"]
 
 
 def test_a_defect_pin_the_cohort_no_longer_holds_is_refused(tmp_path, monkeypatch):

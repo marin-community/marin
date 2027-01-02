@@ -5,21 +5,20 @@ import json
 import logging
 from types import SimpleNamespace
 
-import haliax as hax
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from haliax import Axis
-from haliax.partitioning import ResourceAxis
+from jax.sharding import NamedSharding, PartitionSpec as P
 from jax._src import config as jax_config
 
 from levanter.callbacks import ProgressEvent
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.passthrough_tokenizer import PassthroughTokenizer
-from levanter.data.text.examples import GrugLmExample, LabeledLmExample, LossLabelSpan, loss_labels_from_spans
-from levanter.data.text.named_examples import named_lm_example_from_grug
+from levanter.data.text.examples import LmExample, LabeledLmExample, LossLabelSpan, loss_labels_from_spans
 from levanter.eval import (
+    lm_eval_loss,
     EvalResult,
     LabeledEvaluator,
     LabeledLossFnOutput,
@@ -29,10 +28,8 @@ from levanter.eval import (
     cb_tagged_evaluate,
     construct_log_dict,
 )
-from levanter.models.lm_model import LmExample
 from levanter.tracker import current_tracker
 from levanter.tracker.json_logger import JsonLoggerConfig
-from levanter.utils.tree_utils import inference_mode
 
 from levanter.testing.helpers import use_test_mesh
 from levanter.testing.toy_lm import ToyLmConfig, ToyLmHeadModel
@@ -40,7 +37,7 @@ from levanter.testing.toy_lm import ToyLmConfig, ToyLmHeadModel
 
 @pytest.mark.asyncio
 async def test_tagged_evaluator_shuffle_reorders_combined_dataset_and_preserves_tags():
-    EvalBatch = Axis("batch", max(1, len(jax.devices())))
+    batch_size = max(1, len(jax.devices()))
     first_dataset = ListAsyncDataset([jnp.array([i], dtype=jnp.int32) for i in range(8)])
     second_dataset = ListAsyncDataset([jnp.array([100 + i], dtype=jnp.int32) for i in range(8)])
     tagged_eval_sets = [(first_dataset, ["first"]), (second_dataset, ["second"])]
@@ -51,19 +48,17 @@ async def test_tagged_evaluator_shuffle_reorders_combined_dataset_and_preserves_
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
         ordered_evaluator = TaggedEvaluator(
-            EvalBatch=EvalBatch,
+            batch_size=batch_size,
             tagged_eval_sets=tagged_eval_sets,
             loss_fn=loss_fn,
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
+            batch_sharding=NamedSharding(mesh, P("data")),
             shuffle=False,
         )
         shuffled_evaluator = TaggedEvaluator(
-            EvalBatch=EvalBatch,
+            batch_size=batch_size,
             tagged_eval_sets=tagged_eval_sets,
             loss_fn=loss_fn,
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
+            batch_sharding=NamedSharding(mesh, P("data")),
             shuffle=True,
         )
 
@@ -83,18 +78,20 @@ async def test_tagged_evaluator_shuffle_reorders_combined_dataset_and_preserves_
 
 @pytest.mark.parametrize("compute_bpb", [False, True])
 def test_tagged_evaluator_excludes_unscored_tags_from_macros_and_logs(compute_bpb):
-    EvalBatch = Axis("batch", len(jax.devices()))
-    first = ListAsyncDataset([jnp.array([0, 0], dtype=jnp.int32)] * EvalBatch.size)
-    second = ListAsyncDataset([jnp.array([4, 4], dtype=jnp.int32)] * (2 * EvalBatch.size))
+    batch_size = len(jax.devices())
+    first = ListAsyncDataset([jnp.array([0, 0], dtype=jnp.int32)] * batch_size)
+    second = ListAsyncDataset([jnp.array([4, 4], dtype=jnp.int32)] * (2 * batch_size))
     empty = ListAsyncDataset([])
-    masked = ListAsyncDataset([jnp.array([8, 8], dtype=jnp.int32)] * EvalBatch.size)
+    masked = ListAsyncDataset([jnp.array([8, 8], dtype=jnp.int32)] * batch_size)
 
     def loss_fn(_model, batch) -> LossFnOutput:
-        return batch.astype(jnp.float32), (batch != 8).astype(jnp.float32), batch
+        # Even the total weight of a full batch can be below one.
+        weights = (batch != 8).astype(jnp.float32) / (4 * batch_size)
+        return batch.astype(jnp.float32), weights, batch
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
         evaluator = TaggedEvaluator(
-            EvalBatch=EvalBatch,
+            batch_size=batch_size,
             tagged_eval_sets=[
                 (first, ["paloma/first"]),
                 (second, ["paloma/second"]),
@@ -104,8 +101,7 @@ def test_tagged_evaluator_excludes_unscored_tags_from_macros_and_logs(compute_bp
             ],
             loss_fn=loss_fn,
             tokenizer=PassthroughTokenizer(10) if compute_bpb else None,
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
+            batch_sharding=NamedSharding(mesh, P("data")),
         )
         log_dict = construct_log_dict(evaluator, evaluator.evaluate(jnp.zeros(())), 0.0, prefix="eval")
 
@@ -122,116 +118,44 @@ def test_tagged_evaluator_excludes_unscored_tags_from_macros_and_logs(compute_bp
     assert not [key for key in log_dict if "empty" in key or "masked" in key or "eval/other" in key]
 
 
-def test_tagged_evaluator_accepts_grug_lm_examples():
+@pytest.mark.parametrize("packed_first", [True, False])
+def test_tagged_evaluator_weights_packed_and_plain_examples_once(packed_first):
     cfg = ToyLmConfig(max_seq_len=8, embed_dim=16)
-    Vocab = Axis("vocab", 32)
-    model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
-
-    EvalBatch = Axis("batch", len(jax.devices()))
-
-    examples = []
-    for i in range(EvalBatch.size):
-        tokens = jnp.arange(cfg.max_seq_len, dtype=jnp.int32) + i
-        tokens = jnp.mod(tokens, Vocab.size)
-        examples.append(GrugLmExample.causal(tokens))
-
-    dataset = ListAsyncDataset(examples)
-
-    with use_test_mesh(tensor_parallelism=1) as mesh:
-
-        def loss_fn(model, batch) -> LossFnOutput:
-            model = inference_mode(model, True)
-            if isinstance(batch, LmExample):
-                named_batch = batch
-            else:
-                named_batch = named_lm_example_from_grug(batch, Pos=model.Pos, batch_axis=EvalBatch)
-            with hax.axis_mapping({EvalBatch.name: ResourceAxis.DATA}):
-                per_pos_loss = model.compute_next_token_loss(named_batch, reduction=None, reduction_axis=()).array
-            return per_pos_loss, named_batch.loss_weight.array, jnp.roll(named_batch.tokens.array, -1, axis=-1)
-
-        evaluator = TaggedEvaluator(
-            EvalBatch=EvalBatch,
-            tagged_eval_sets=[(dataset, ["grug"])],
-            loss_fn=loss_fn,
-            tokenizer=None,
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
-        )
-        result = evaluator.evaluate(model)
-
-    assert np.isfinite(result.micro_avg_loss)
-    assert "grug" in result.tag_micro_losses
-
-
-@pytest.mark.parametrize("first_type", [LmExample, GrugLmExample])
-def test_tagged_evaluator_accepts_mixed_lm_example_types(first_type):
-    cfg = ToyLmConfig(max_seq_len=8, embed_dim=16)
-    Vocab = Axis("vocab", 32)
-    model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
-
-    batch_size = max(2, len(jax.devices()) * 2)
-    EvalBatch = Axis("batch", batch_size)
-    Pos = Axis("position", cfg.max_seq_len)
-
-    named_examples = []
-    grug_examples = []
-    for i in range(batch_size):
-        named_tokens = hax.named(jnp.mod(jnp.arange(cfg.max_seq_len, dtype=jnp.int32) + i, Vocab.size), Pos)
-        named_examples.append(LmExample.causal(named_tokens))
-
-    for i in range(batch_size):
-        grug_tokens = jnp.mod(jnp.arange(cfg.max_seq_len, dtype=jnp.int32) + (batch_size + i), Vocab.size)
-        grug_examples.append(GrugLmExample.causal(grug_tokens))
-
-    domains = [(named_examples, ["named"]), (grug_examples, ["grug"])]
-    if first_type is GrugLmExample:
+    model = ToyLmHeadModel.init(Axis("vocab", 32), cfg, key=jax.random.PRNGKey(0))
+    batch_size = 2 * len(jax.devices())
+    weights = jnp.array([0.25, 0.75, 0, 0, 1, 0.5, 0.25, 0])
+    plain = LmExample.causal(jnp.arange(8), loss_weight=weights)
+    packed = LmExample.causal(jnp.arange(8) + 1, loss_weight=weights, segment_ids=jnp.arange(8) // 4)
+    domains = [(packed, "packed"), (plain, "plain")]
+    if not packed_first:
         domains.reverse()
-    (first_examples, first_tags), (last_examples, last_tags) = domains
+    datasets = [(ListAsyncDataset([example] * (batch_size - i)), [tag]) for i, (example, tag) in enumerate(domains)]
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
-
-        def loss_fn(model, batch) -> LossFnOutput:
-            model = inference_mode(model, True)
-            if isinstance(batch, LmExample):
-                named_batch = batch
-            else:
-                named_batch = named_lm_example_from_grug(batch, Pos=model.Pos, batch_axis=EvalBatch)
-            with hax.axis_mapping({EvalBatch.name: ResourceAxis.DATA}):
-                per_pos_loss = model.compute_next_token_loss(named_batch, reduction=None, reduction_axis=()).array
-            return per_pos_loss, named_batch.loss_weight.array, jnp.roll(named_batch.tokens.array, -1, axis=-1)
-
         evaluator = TaggedEvaluator(
-            EvalBatch=EvalBatch,
-            tagged_eval_sets=[
-                (ListAsyncDataset(first_examples), first_tags),
-                (ListAsyncDataset(last_examples[:-1]), last_tags),
-            ],
-            loss_fn=loss_fn,
+            batch_size=batch_size,
+            tagged_eval_sets=datasets,
+            loss_fn=lambda model, batch: lm_eval_loss(model, batch, mp=None),
             tokenizer=None,
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
+            batch_sharding=NamedSharding(mesh, P("data")),
         )
-        (first, _), (last, _) = evaluator.loader
-        assert isinstance(first, first_type)
-        assert isinstance(last, type(last_examples[0]))
-        weights = last.loss_weight.array if isinstance(last, LmExample) else last.loss_weight
-        np.testing.assert_array_equal(weights[-1], 0)
+        (_, _), (last, _) = evaluator.loader
+        np.testing.assert_array_equal(last.loss_weight[-1], 0)
         result = evaluator.evaluate(model)
-
-    assert np.isfinite(result.micro_avg_loss)
-    assert "named" in result.tag_micro_losses
-    assert "grug" in result.tag_micro_losses
+        for example, tag in domains:
+            expected = model.compute_next_token_loss(example)
+            np.testing.assert_allclose(result.tag_micro_losses[tag], expected, rtol=1e-5)
 
 
 def test_tagged_evaluator_accepts_grug_loss_protocol():
     seq_len = 8
     vocab_size = 32
-    EvalBatch = Axis("batch", len(jax.devices()))
+    batch_size = len(jax.devices())
 
     examples = []
-    for i in range(EvalBatch.size):
+    for i in range(batch_size):
         tokens = jnp.mod(jnp.arange(seq_len, dtype=jnp.int32) + i, vocab_size)
-        examples.append(GrugLmExample.causal(tokens))
+        examples.append(LmExample.causal(tokens))
 
     dataset = ListAsyncDataset(examples)
 
@@ -255,7 +179,7 @@ def test_tagged_evaluator_accepts_grug_loss_protocol():
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
 
-        def loss_fn(_model, batch: GrugLmExample) -> LossFnOutput:
+        def loss_fn(_model, batch: LmExample) -> LossFnOutput:
             per_pos_loss = fake_grug_loss_fn(
                 _model,
                 batch.tokens,
@@ -267,12 +191,11 @@ def test_tagged_evaluator_accepts_grug_loss_protocol():
             return per_pos_loss, batch.loss_weight, jnp.roll(batch.tokens, -1, axis=-1)
 
         evaluator = TaggedEvaluator(
-            EvalBatch=EvalBatch,
+            batch_size=batch_size,
             tagged_eval_sets=[(dataset, ["grug"])],
             loss_fn=loss_fn,
             tokenizer=None,
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
+            batch_sharding=NamedSharding(mesh, P("data")),
         )
         result = evaluator.evaluate(jnp.zeros((), dtype=jnp.float32))
 
@@ -281,10 +204,10 @@ def test_tagged_evaluator_accepts_grug_loss_protocol():
 
 
 def test_labeled_evaluator_aggregates_exclusive_loss_labels():
-    EvalBatch = Axis("batch", len(jax.devices()))
+    batch_size = len(jax.devices())
 
     examples = []
-    for _ in range(EvalBatch.size):
+    for _ in range(batch_size):
         examples.append(
             LabeledLmExample(
                 tokens=jnp.array([1, 2, 4, 8], dtype=jnp.int32),
@@ -318,20 +241,19 @@ def test_labeled_evaluator_aggregates_exclusive_loss_labels():
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
         evaluator = LabeledEvaluator(
-            EvalBatch=EvalBatch,
+            batch_size=batch_size,
             eval_set=ListAsyncDataset(examples),
             label_spec=label_spec,
             loss_fn=loss_fn,
             tokenizer=None,
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
+            batch_sharding=NamedSharding(mesh, P("data")),
         )
         result = evaluator.evaluate(None)
 
     np.testing.assert_allclose(result.label_losses["assistant"], 1.5)
     np.testing.assert_allclose(result.label_losses["assistant_text"], 1.0)
     np.testing.assert_allclose(result.label_losses["tool_observation"], 4.0)
-    np.testing.assert_allclose(result.label_token_counts["assistant"], EvalBatch.size * 2)
+    np.testing.assert_allclose(result.label_token_counts["assistant"], batch_size * 2)
     assert "dont_score" not in result.label_losses
 
 
@@ -340,9 +262,9 @@ def test_labeled_lm_evaluator_accepts_labeled_lm_examples():
     Vocab = Axis("vocab", 32)
     model = ToyLmHeadModel.init(Vocab, cfg, key=jax.random.PRNGKey(0))
 
-    EvalBatch = Axis("batch", len(jax.devices()))
+    batch_size = len(jax.devices())
     examples = []
-    for i in range(EvalBatch.size):
+    for i in range(batch_size):
         tokens = jnp.mod(jnp.arange(cfg.max_seq_len, dtype=jnp.int32) + i, Vocab.size)
         loss_labels = jnp.ones_like(tokens)
         loss_labels = loss_labels.at[-1].set(0)
@@ -352,17 +274,16 @@ def test_labeled_lm_evaluator_accepts_labeled_lm_examples():
 
     with use_test_mesh(tensor_parallelism=1) as mesh:
         evaluator = LabeledEvaluator.for_labeled_examples(
-            EvalBatch=EvalBatch,
+            batch_size=batch_size,
             eval_set=ListAsyncDataset(examples),
             label_spec=label_spec,
             tokenizer=None,
-            device_mesh=mesh,
-            axis_mapping={EvalBatch.name: ResourceAxis.DATA},
+            batch_sharding=NamedSharding(mesh, P("data")),
         )
         result = evaluator.evaluate(model)
 
     assert np.isfinite(result.label_losses["assistant"])
-    np.testing.assert_allclose(result.label_token_counts["assistant"], EvalBatch.size * (cfg.max_seq_len - 1))
+    np.testing.assert_allclose(result.label_token_counts["assistant"], batch_size * (cfg.max_seq_len - 1))
 
 
 def test_loss_label_spec_validates_aggregates():

@@ -50,7 +50,7 @@ class FakeClient:
     async def __aexit__(self, *args):
         return None
 
-    def list(self, request_timeout):
+    def list(self, _query=None, *, request_timeout):
         async def iterate():
             for row in self.rows:
                 yield row

@@ -224,12 +224,44 @@ def test_predicted_action_overflowing_tolerance_is_invalid_configuration():
         )
 
 
-@pytest.mark.parametrize("policy,reward", [(NumericTypePolicy.VALUE, 1.0), (NumericTypePolicy.STRICT, 0.0)])
-def test_structured_exact_numeric_policy_survives_json_and_toml_roundtrips(policy, reward):
-    spec = StructuredExactSpec(expected={"nested": [16, True]}, numeric_types=policy)
+STRUCTURED_POLICY_CASES = (
+    pytest.param(
+        {"expected": {"nested": [16, True]}, "numeric_types": NumericTypePolicy.VALUE},
+        {"nested": [16.0, True]},
+        {"nested": [16, 1]},
+        1.0,
+        id="numeric-value",
+    ),
+    pytest.param(
+        {"expected": {"nested": [16, True]}, "numeric_types": NumericTypePolicy.STRICT},
+        {"nested": [16.0, True]},
+        {"nested": [16, 1]},
+        0.0,
+        id="numeric-strict",
+    ),
+    pytest.param(
+        {"expected": {"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}]}, "token_spelling_keys": ("d",)},
+        {"items": [{"d": "M33,59 l274,29 Z", "type": "path"}]},
+        {"items": [{"d": "M 33 59 l 274 30 Z", "type": "path"}]},
+        1.0,
+        id="token-spelling",
+    ),
+    pytest.param(
+        {"expected": {"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}]}},
+        {"items": [{"d": "M 33 59 l 274 29 Z", "type": "path"}]},
+        {"items": [{"d": "M33,59 l274,29 Z", "type": "path"}]},
+        1.0,
+        id="literal-strings",
+    ),
+)
+
+
+@pytest.mark.parametrize(("parameters", "candidate", "other", "reward"), STRUCTURED_POLICY_CASES)
+def test_structured_exact_policies_survive_json_and_toml_roundtrips(parameters, candidate, other, reward):
+    spec = StructuredExactSpec(**parameters)
     table = spec_to_table(spec)
     mode = table.pop("mode")
     for restored in (candidate_spec(mode, json.loads(json.dumps(table))), parse_spec(render_spec(spec))):
         assert isinstance(restored, StructuredExactSpec)
-        assert grade_candidate(restored, {"nested": [16.0, True]}, {}).reward == reward
-        assert grade_candidate(restored, {"nested": [16, 1]}, {}).reward == 0.0
+        assert grade_candidate(restored, candidate, {}).reward == reward
+        assert grade_candidate(restored, other, {}).reward == 0.0

@@ -25,6 +25,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from taskcompendium.models import ScriptGrader, TaskSpec
+from taskcompendium.pipeline.models import NormalizedTask, field_change
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 GRADER_PATH = "grade.py"
@@ -62,7 +63,7 @@ def content_defects() -> dict[str, str]:
     return defects
 
 
-def repair_task(document: str) -> TaskSpec:
+def repair_task(document: str) -> NormalizedTask:
     """Read a published task, installing the maintained grader in place of the audited one."""
     task = TaskSpec.model_validate_json(document)
     grader = task.grader
@@ -76,8 +77,16 @@ def repair_task(document: str) -> TaskSpec:
         raise ValueError(
             f"{task.id}: the published {GRADER_PATH} is {digest}, not the audited {PUBLISHED_GRADER_SHA256}"
         )
+    script = GRADE_SCRIPT.read_bytes()
     verifier = tuple(
-        inline_resource(GRADER_PATH, GRADE_SCRIPT.read_bytes()) if resource.path == GRADER_PATH else resource
+        inline_resource(GRADER_PATH, script) if resource.path == GRADER_PATH else resource
         for resource in task.resources.verifier
     )
-    return task.model_copy(update={"resources": task.resources.model_copy(update={"verifier": verifier})})
+    repaired = task.model_copy(update={"resources": task.resources.model_copy(update={"verifier": verifier})})
+    changes = field_change(
+        f"resources.verifier.{GRADER_PATH}",
+        original=PUBLISHED_GRADER_SHA256,
+        replacement=hashlib.sha256(script).hexdigest(),
+        reason="Install the maintained SystemVerilog mutant grader",
+    )
+    return NormalizedTask(repaired, changes)
