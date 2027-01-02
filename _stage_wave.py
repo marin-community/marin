@@ -109,7 +109,9 @@ class UrlUpstreamFetcher:
         return sha256[:40], [
             RemoteFile(
                 relpath=name,
-                open=lambda: fsspec.open(url, "rb").open(),
+                open=(lambda url=url: StoragePath.parse(url).open("rb"))
+                if url.startswith(("s3://", "gs://", "r2://"))
+                else (lambda url=url: fsspec.open(url, "rb").open()),
                 expected_sha256=sha256,
             )
         ]
