@@ -17,10 +17,10 @@ import pyarrow.csv as pacsv
 from rigging.secrets import get_secret
 from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, Account, DaytonaConnection
 from shellbox.context import ShellboxContext
-from shellbox.machine import Command
+from shellbox.machine import Command, NetworkPolicy
+from shellbox.requirements import machine_spec
 from taskcompendium.models import Source
-from taskcompendium.pipeline.controls import control_machine_spec
-from taskcompendium.pipeline.models import Controls, RawRow
+from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.environment import resolve_host_environment
 
 from experiments.post_training.atlas_v2.adapters.s3_store import open_object_store
@@ -58,11 +58,18 @@ async def _run(image_workdir: str, instance: str, digest: str, command: str) -> 
         task = swe_polybench.convert(raw_row, None)
     else:
         raise SystemExit(f"unknown instance {instance}")
-    env = task.environment_requirements.model_copy(update={"offline_after_setup": False, "network": "allow"})
-    controls = Controls(memory_mb=8192, storage_mb=10240)
-    request = control_machine_spec(env, controls)
+    env = task.environment_requirements.model_copy(update={"offline_after_setup": False, "network": NetworkPolicy.ALLOW})
+    request = machine_spec(env)
     request = await asyncio.to_thread(resolve_host_environment, env, request, {})
-    request = replace(request, startup_timeout=1800)
+    request = replace(
+        request,
+        network=NetworkPolicy.ALLOW,
+        offline_after_setup=False,
+        cpus=4,
+        memory_mb=8192,
+        storage_mb=10240,
+        startup_timeout=1800,
+    )
     async with ShellboxContext((factory,)) as ctx:
         machine = await ctx.create_machine(request)
         try:
