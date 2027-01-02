@@ -297,10 +297,9 @@ class SourceOrigin(StrEnum):
     REASONING_CORE = "reasoning-core"
     TRL_LAB = "trl-lab"
     DEEPAUTONOMY = "DeepAutonomy"
-    LM_PROVERS = "lm-provers"
-    IUT_VANGUARD = "IUTVanguard"
-    REASONING_CORE = "reasoning-core"
-    TRL_LAB = "trl-lab"
+    OPENENV = "OpenEnv"
+    TMAXXX = "TMaxxx"
+    CHARLIE314159 = "charlie314159"
 
 
 class DatasetRelease(CatalogRecord):
