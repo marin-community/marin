@@ -168,6 +168,13 @@ def test_p1_releases_project_to_the_canonical_rlvr_source_type():
         source.require_license()
 
 
+def test_the_scaler_negative_control_expects_its_minus_one_reward():
+    source = _source("repo2rlenv-scaler")
+    assert source.config.controls is not None
+    assert source.config.controls.negative_reward is not None
+    assert source.config.controls.negative_reward(None) == -1.0
+
+
 def test_a_repo2rlenv_egress_guard_keeps_host_pins_as_environment_setup(monkeypatch):
     monkeypatch.setattr(harbor_cohorts, "image_digest", lambda reference: DIGEST)
     source = _source("repo2rlenv-pr-runtime")

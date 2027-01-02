@@ -49,7 +49,7 @@ from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import JobSettings
 from taskcompendium.models import GraderMachine, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.models import Controls, ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
 from experiments.post_training.task_curation.datasets import harbor_cohorts
 from experiments.post_training.task_curation.datasets.fineenvs_harbor import prepare_repo2rlenv_package
@@ -125,6 +125,7 @@ class Repo2RlEnvRelease:
     notes: str = ""
     prepare_kind: PrepareKind = PrepareKind.PLAIN
     separate_verifier: bool = False
+    controls: Controls | None = None
 
     @property
     def source_dataset(self) -> str:
@@ -1078,6 +1079,11 @@ def _upstream_license_evidence(rows: tuple[tuple[str, ...], ...]) -> tuple[Relea
     )
 
 
+def _scaler_negative_reward(_task: TaskSpec) -> float:
+    """SCALER's answer grader returns -1 for an empty or malformed answer."""
+    return -1.0
+
+
 RELEASES = (
     Repo2RlEnvRelease(
         dataset="FineEnvs/repo2rlenv-cve-patches",
@@ -1398,6 +1404,7 @@ RELEASES = (
             "overlays. Answers are graded by the package's own numerical tolerance contract."
         ),
         separate_verifier=True,
+        controls=Controls(negative_reward=_scaler_negative_reward),
     ),
 )
 """Every Repo2RLEnv release this module declares, pinned at its full upstream commit."""
@@ -1627,6 +1634,7 @@ def _release(release: Repo2RlEnvRelease) -> RlDataSource[CurationRecipe]:
             convert=convert,
             intended_use=IntendedUse.TRAIN,
             web_hosts=REGISTRY_HOSTS,
+            controls=release.controls,
         ),
         pipeline=process_rows,
     )
