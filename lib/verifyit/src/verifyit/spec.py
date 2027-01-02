@@ -187,6 +187,8 @@ class McqSpec:
     extraction: McqExtraction = field(default=McqExtraction.FINAL_CHOICE, kw_only=True)
     # The text of each option, in letter order; used by SUPERGPQA_BENCHMARK and FINAL_CHOICE.
     option_texts: tuple[str, ...] = field(default=(), kw_only=True)
+    # The letters of the declared options, in option order, when they are not ``A`` onward.
+    letters: tuple[str, ...] | None = field(default=None, kw_only=True)
     # The letter of the option that states the evidence does not determine the answer, and the share a
     # reply that selects it earns. Charging less than the key lets a task reward a calibrated abstention
     # instead of a guess; the task chooses the share.
@@ -205,6 +207,14 @@ class MathSpec:
     positive_symbols: tuple[str, ...] = field(default=(), kw_only=True)
 
 
+class NumericWrapper(StrEnum):
+    """The wrapper a numeric answer must use when the task asks for one."""
+
+    ANY = "any"
+    BOX = "box"
+    DOUBLE_PAREN = "double_paren"
+
+
 SECH_ZERO_ERROR = 40.0
 """Scaled error at which a ``sech`` continuous numeric reward rounds to zero at four decimal places."""
 
@@ -215,7 +225,9 @@ class NumericSpec:
 
     ``rounding`` rounds both values to that many decimal places before the tolerance comparison;
     ``0`` rounds to an integer. It is for tasks whose target is a rounded figure, such as a
-    molecular property reported to the nearest count.
+    molecular property reported to the nearest count. ``wrapper`` makes the task's stated answer
+    form part of the contract, so a reply that states a bare number when the prompt asked for
+    ``\boxed{}`` (or ``((…))``) does not score.
     """
 
     expected: str
@@ -224,6 +236,7 @@ class NumericSpec:
     output: str = DEFAULT_OUTPUT
     empty_output: EmptyOutputPolicy = field(default=EmptyOutputPolicy.ZERO, kw_only=True)
     rounding: int | None = field(default=None, kw_only=True)
+    wrapper: NumericWrapper = field(default=NumericWrapper.ANY, kw_only=True)
     sech_scale: float | None = field(default=None, kw_only=True)
 
 
@@ -762,7 +775,11 @@ def _coerce(name: str, annotation: Any, value: Any) -> Any:
                 raise ValueError("function calls require name and arguments")
             calls.append(FunctionCall(name=call["name"], arguments=call["arguments"]))
         return tuple(calls)
-    if annotation in (tuple[str, ...],):
+    if annotation in (tuple[str, ...], tuple[str, ...] | None):
+        if value is None:
+            if annotation == tuple[str, ...] | None:
+                return None
+            raise ValueError(f"field {name!r} expects strings")
         if isinstance(value, str):
             return (value,)
         if not isinstance(value, (list, tuple)) or any(not isinstance(v, str) for v in value):
