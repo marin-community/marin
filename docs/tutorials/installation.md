@@ -42,8 +42,14 @@ Running on shared TPU/GPU capacity is handled by [Iris](https://github.com/marin
     Use `uv sync` to install dependencies and the local Marin package (editable) in one step:
    ```bash
    # Resolve and install dependencies + local package (editable)
-   uv sync --all-packages
+   uv sync
    ```
+
+    The default workspace supports Native Llama and Grug without Haliax.
+    For named models, adapters, DPO or Hugging Face conversion, use
+    `uv sync --extra named` and `uv run --extra named python ...`.
+    Use `--extra serve` for Levanter serving. A full `uv sync --all-packages`
+    installs every workspace member, including Haliax.
 
 4. Choose a local directory for artifacts. For example, `export MARIN_PREFIX=local_store`
    puts training checkpoints under `local_store/checkpoints/`. See

@@ -32,6 +32,10 @@ that already succeeded is skipped.
 
 ## Defining the model
 
+This DCLM recipe uses a named model and the evaluation harness. Run
+`uv sync --extra named` to install the optional dependencies.
+For array training, see [Native Llama](#training-native-llama-without-haliax).
+
 Choose a Levanter model configuration. The full architecture is stated as literals so it
 enters the artifact's fingerprint:
 

@@ -29,7 +29,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from infra.ci.run_harbor_tests import run_harbor_tests
-from infra.ci.select_tests import BROAD_TRIGGER_REASON, RUST_SETUP_TAG, SelectionResult, select_local_tests
+from infra.ci.select_tests import BROAD_TRIGGER_REASON, RUST_SETUP_TAG, UV_EXTRAS, SelectionResult, select_local_tests
 
 DEFAULT_BASE_REFS: tuple[str, ...] = ("origin/HEAD", "origin/main", "main")
 LOCAL_SAFE_MARKERS = (
@@ -293,7 +293,18 @@ def pytest_environment(lane: PytestLane) -> dict[str, str]:
 
 
 def top_level_pytest_command(extra_args: tuple[str, ...] = ()) -> tuple[str, ...]:
-    return ("uv", "run", "pytest", *extra_args)
+    # Root tests include named models and serving. The default workspace omits both.
+    return (
+        "uv",
+        "run",
+        "--all-packages",
+        "--no-default-groups",
+        "--group",
+        "test",
+        *(value for extra in UV_EXTRAS["marin"] for value in ("--extra", extra)),
+        "pytest",
+        *extra_args,
+    )
 
 
 def pytest_command_preview(

@@ -64,7 +64,10 @@ marin-serve = "marin.inference.serve_cli:main"
 
 [dependency-groups]
 test = [
+    { include-group = "test-tools" },
     "marin-levanter[serve]",
+]
+test-tools = [
     "cloud-sql-python-connector[pg8000]>=1.9",
     "pytest>=8.3.2",
     "pytest-asyncio",
@@ -99,7 +102,7 @@ docs = [
 ]
 
 dev = [
-    { include-group = "test" },
+    { include-group = "test-tools" },
     { include-group = "lint" },
     { include-group = "docs" },
 ]
