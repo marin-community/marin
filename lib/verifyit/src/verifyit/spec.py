@@ -84,8 +84,32 @@ class Compare(StrEnum):
 
 
 class TestIdMatching(StrEnum):
+    """How a required test id is matched against the ids a run reported.
+
+    ``EXACT`` requires the reported id to equal the required id. ``UNIQUE_PREFIX`` resolves a
+    bracket-truncated pytest node id to the one reported id it prefixes. ``NAME_ONLY`` resolves a
+    required id that names only the test itself against the reported ids that end in that name, so a
+    release recording ``TestAdd`` grades a ``go test`` report of ``example.com/m.TestAdd``; a required
+    id that carries a prefix still has to match the reported id, ignoring a trailing ``()``. Only the
+    part of an id before a subtest separator carries the prefix, so a released subtest case whose own
+    name holds dots still resolves against the same case in a report that prefixes its package.
+    """
+
     EXACT = "exact"
     UNIQUE_PREFIX = "unique_prefix"
+    NAME_ONLY = "name_only"
+
+
+PYTEST_ID_MATCHING = frozenset({TestIdMatching.EXACT, TestIdMatching.UNIQUE_PREFIX})
+"""The pytest mode's id matchings; it resolves its own bracket-truncated node ids."""
+JUNIT_AND_GOTEST_ID_MATCHING = frozenset({TestIdMatching.EXACT, TestIdMatching.NAME_ONLY})
+"""The JUnit and go test modes' id matchings, which grade the ids a framework itself reported."""
+
+
+def _require_id_matching(mode: str, id_matching: TestIdMatching, supported: frozenset[TestIdMatching]) -> None:
+    """Refuse a matching the mode never acts on, which would otherwise grade the ids as exact."""
+    if id_matching not in supported:
+        raise ValueError(f"The {mode} mode does not implement id_matching {id_matching!r}")
 
 
 class EmptyOutputPolicy(StrEnum):
@@ -344,6 +368,9 @@ class PytestSpec:
     batch_size: int = 0
     id_matching: TestIdMatching = TestIdMatching.EXACT
 
+    def __post_init__(self) -> None:
+        _require_id_matching("pytest", self.id_matching, PYTEST_ID_MATCHING)
+
 
 @dataclass(frozen=True)
 class JunitSpec:
@@ -357,6 +384,11 @@ class JunitSpec:
     restore: tuple[str, ...] = ()
     timeout: float = 600.0
     workspace: str = DEFAULT_WORKSPACE
+    id_matching: TestIdMatching = TestIdMatching.EXACT
+    """``NAME_ONLY`` grades a released id that omits the report's ``classname`` prefix or its ``()``."""
+
+    def __post_init__(self) -> None:
+        _require_id_matching("JUnit", self.id_matching, JUNIT_AND_GOTEST_ID_MATCHING)
 
 
 @dataclass(frozen=True)
@@ -371,6 +403,11 @@ class GotestSpec:
     restore: tuple[str, ...] = ()
     timeout: float = 600.0
     workspace: str = DEFAULT_WORKSPACE
+    id_matching: TestIdMatching = TestIdMatching.EXACT
+    """``NAME_ONLY`` grades a released id that omits the package import path, such as ``TestAdd``."""
+
+    def __post_init__(self) -> None:
+        _require_id_matching("go test", self.id_matching, JUNIT_AND_GOTEST_ID_MATCHING)
 
 
 RUBRIC_REFERENCE = "reference"

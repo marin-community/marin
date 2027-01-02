@@ -342,6 +342,15 @@ class TrialQueue:
             return await attempt_task
 
         state.gate.active = False
+        if state.ended:
+            # The attempt published its own terminal result as its deadline expired. That
+            # publication is the attempt's native record, so let it finish (within the same
+            # cleanup grace that bounds teardown) instead of forging a second terminal result.
+            done, _ = await asyncio.wait(
+                {attempt_task}, timeout=trial_config.trial_cleanup_grace_sec
+            )
+            if attempt_task in done:
+                return await attempt_task
         result = timeout_result(trial_config, attempt, state.trial, started_at)
         persisted = asyncio.Event()
         publish_task = asyncio.create_task(

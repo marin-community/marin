@@ -4,6 +4,7 @@
 """Mode-specific execution setup and required-test grading helpers."""
 
 import shlex
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -62,6 +63,47 @@ def check_ids(
         return scored(0.0, reason="no_tests", passed=0, total=0, **detail)
     failures = [test_id for test_id, passed in outcomes.items() if not passed]
     return _reward(len(outcomes) - len(failures), len(outcomes), failures, detail)
+
+
+def name_only_outcomes(outcomes: Mapping[str, bool], required: Sequence[str]) -> dict[str, bool]:
+    """Resolve a required id that names only the test against the ids a framework reported.
+
+    A report prefixes every id with its package or class, so a bare required id such as ``TestAdd``
+    matches each reported id whose own name is ``TestAdd``. One trailing empty ``()`` and runs of
+    whitespace are ignored because reporters disagree about whether they print them. A required id
+    that carries a prefix must still match the report's id, and a bare name the report repeats across
+    packages or classes passes only when every reported occurrence passed.
+    """
+    reported = dict(outcomes)
+    for test_id, passed in outcomes.items():
+        reported.setdefault(_normalized_id(test_id), passed)
+    owners: dict[str, list[str]] = defaultdict(list)
+    for test_id in reported:
+        normalized = _normalized_id(test_id)
+        for index, character in enumerate(normalized):
+            if character == ".":
+                owners[normalized[index + 1 :]].append(test_id)
+    resolved = dict(reported)
+    for reference in required:
+        normalized = _normalized_id(reference)
+        if normalized in reported:
+            resolved[reference] = reported[normalized]
+        elif "." not in _function_segment(normalized):
+            matches = owners.get(normalized)
+            if matches:
+                resolved[reference] = all(reported[test_id] for test_id in matches)
+    return resolved
+
+
+def _normalized_id(test_id: str) -> str:
+    """The id with runs of whitespace collapsed and one trailing empty ``()`` removed."""
+    collapsed = " ".join(test_id.split())
+    return collapsed[:-2] if collapsed.endswith("()") else collapsed
+
+
+def _function_segment(test_id: str) -> str:
+    """The id before its first subtest separator, where a released prefix would sit."""
+    return test_id.partition("/")[0]
 
 
 def _reward(passed: int, total: int, failures: Sequence[str], detail: dict) -> Reward:

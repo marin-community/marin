@@ -17,8 +17,8 @@ from xml.etree import ElementTree as ET
 from verifyit.execution.command import run_command
 from verifyit.file_ops.restore import restore
 from verifyit.grade import InvalidTask, Reward, scored
-from verifyit.modes.run import STDERR_TAIL, check_ids, run_setup, split_command, workdir
-from verifyit.spec import JunitSpec
+from verifyit.modes.run import STDERR_TAIL, check_ids, name_only_outcomes, run_setup, split_command, workdir
+from verifyit.spec import JunitSpec, TestIdMatching
 
 FAILURE_TAGS = ("failure", "error")
 SKIP_TAG = "skipped"
@@ -55,6 +55,8 @@ def grade(spec: JunitSpec, tests_dir: Path, workspace: Path) -> Reward:
             outcomes[test_id] = outcomes.get(test_id, True) and passed
     if result.returncode == 1 and outcomes and all(outcomes.values()):
         raise RuntimeError("JUnit producer failed without reporting a failing test")
+    if spec.id_matching is TestIdMatching.NAME_ONLY:
+        outcomes = name_only_outcomes(outcomes, (*spec.must_pass, *spec.must_not_break))
     return check_ids(outcomes, spec.must_pass, spec.must_not_break, exit_code=result.returncode, reports=len(reports))
 
 

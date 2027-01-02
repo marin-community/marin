@@ -11,6 +11,7 @@ import pytest
 from verifyit.grade import Status, main, run
 from verifyit.modes import grade_gotest
 from verifyit.spec import GotestSpec
+from verifyit.spec import TestIdMatching as Matching
 
 # A real `go test -json ./...` stream: one package with a passing test, a failing test with a
 # subtest, and a skipped test.
@@ -187,3 +188,49 @@ def test_gotest_undiscovered_test_function_cannot_leave_positive_reward(tmp_path
     assert verdict["reward"] == 0.0
     assert verdict["detail"]["reason"] == "no_tests"
     assert float((logs / "reward.txt").read_text()) == 0.0
+
+
+def test_gotest_name_only_matches_a_released_id_without_the_package(tmp_path, monkeypatch):
+    workspace = _use_fake_go(monkeypatch, tmp_path, EVENT_STREAM)
+    spec = GotestSpec(must_pass=("TestAdd",), id_matching=Matching.NAME_ONLY)
+    reward = grade_gotest.grade(spec, tmp_path, workspace)
+    assert (reward.reward, reward.detail["passed"]) == (1.0, 1)
+
+
+def test_gotest_name_only_requires_every_package_that_reports_the_name(tmp_path, monkeypatch):
+    stream = (
+        '{"Action":"pass","Package":"example.com/m/a","Test":"TestAdd"}\n'
+        '{"Action":"pass","Package":"example.com/m/a"}\n'
+        '{"Action":"fail","Package":"example.com/m/b","Test":"TestAdd"}\n'
+        '{"Action":"fail","Package":"example.com/m/b"}\n'
+    )
+    workspace = _use_fake_go(monkeypatch, tmp_path, stream)
+    spec = GotestSpec(must_pass=("TestAdd",), id_matching=Matching.NAME_ONLY)
+    reward = grade_gotest.grade(spec, tmp_path, workspace)
+    assert (reward.reward, reward.detail["first_failure"]) == (0.0, "TestAdd")
+    exact = GotestSpec(must_pass=("example.com/m/a.TestAdd",))
+    assert grade_gotest.grade(exact, tmp_path, workspace).reward == 1.0
+
+
+@pytest.mark.parametrize(
+    ("package", "test", "required", "expected"),
+    [
+        ("example.com/m/calc", "TestLookup/module github.com/x/y", "TestLookup/module github.com/x/y", 1.0),
+        ("example.com/m/calc", "TestLookup/5.6", "TestLookup/5.7", 0.0),
+        ("example.com/m/a", "TestAdd/case", "example.com/m/b.TestAdd/case", 0.0),
+    ],
+)
+def test_gotest_name_only_resolves_a_dotted_subtest_tail_by_the_reported_id(
+    tmp_path, monkeypatch, package, test, required, expected
+):
+    stream = (
+        f'{{"Action":"run","Package":"{package}","Test":"{test}"}}\n'
+        f'{{"Action":"pass","Package":"{package}","Test":"{test}"}}\n'
+        f'{{"Action":"pass","Package":"{package}"}}\n'
+    )
+    workspace = _use_fake_go(monkeypatch, tmp_path, stream, exit_code=0)
+    spec = GotestSpec(must_pass=(required,), id_matching=Matching.NAME_ONLY)
+    reward = grade_gotest.grade(spec, tmp_path, workspace)
+    assert reward.reward == expected
+    if expected == 0.0:
+        assert reward.detail["first_failure"] == required

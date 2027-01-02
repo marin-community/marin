@@ -979,6 +979,68 @@ async def test_attempt_deadline_returns_trial_timeout_and_persists_selection(
         assert selected.exception_info.exception_type == expected
 
 
+# The terminal event has to land inside the deadline and the linger has to end inside the cleanup
+# grace; both margins are wide enough that runner scheduling cannot turn the test into another race.
+LINGER_SEC = 1.0
+DEADLINE_SEC = 0.2
+CLEANUP_GRACE_SEC = 5.0
+
+
+class _EndThenLingerTrial(FakeTrial):
+    """Publish its own terminal result, then keep the attempt task busy past its deadline."""
+
+    def __init__(self, config: TrialConfig, attempt: int) -> None:
+        async def finish(_trial: FakeTrial) -> None:
+            return None
+
+        super().__init__(config, attempt, finish)
+
+    async def run(self) -> TrialResult:
+        self.result.verifier_result = VerifierResult(rewards={"reward": 1.0})
+        self.result.completion = TrialCompletion(trajectory_present=False)
+        self.result.finished_at = datetime.now(timezone.utc)
+        await self._emit(TrialEvent.START)
+        await self._emit(TrialEvent.RESULT_PERSISTENCE_START)
+        await self._emit(TrialEvent.END)
+        await asyncio.sleep(LINGER_SEC)
+        return self.result
+
+
+@pytest.mark.unit
+async def test_attempt_ending_as_its_deadline_expires_keeps_its_published_result(
+    tmp_path: Path, monkeypatch
+) -> None:
+    config = _config(
+        tmp_path, "published", attempt_timeout=DEADLINE_SEC, cleanup_grace=CLEANUP_GRACE_SEC
+    )
+    _install_factory(monkeypatch, {("published", 0): _EndThenLingerTrial(config, 0)})
+    queue = TrialQueue(n_concurrent=1)
+
+    archive_root = str(tmp_path / "archive")
+    archive = open_archive(
+        ArchiveConfig(root=archive_root, dataset="harbor"),
+        trials_dir=config.trials_dir,
+    )
+    assert archive is not None
+    queue.add_hook(TrialEvent.END, archive.on_trial_end)
+    try:
+        async with asyncio.timeout(LINGER_SEC + CLEANUP_GRACE_SEC):
+            result = await queue.submit(config)
+        await archive.finalize([result])
+        archive.seal()
+    finally:
+        archive.close()
+
+    assert result.exception_info is None
+    assert result.verifier_result.rewards == {"reward": 1.0}
+    reader = ReadView(archive_root)
+    assert reader.is_sealed()
+    native = reader.read_blob(
+        f"sources/harbor/published/attempts/{result.id}/result.json"
+    )
+    assert TrialResult.model_validate_json(native) == result
+
+
 @pytest.mark.unit
 async def test_attempt_deadline_covers_trial_creation(
     tmp_path: Path, monkeypatch
