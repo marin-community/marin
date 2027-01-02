@@ -23,6 +23,33 @@ Snowball and Mochi read the Snowball 100K training lock and the EvalLite
 evaluation lock. The [mixed selection's release record](https://github.com/marin-community/marin/pull/11728)
 includes its run evidence.
 
+## Cross-source deduplication
+
+A curriculum selection can consume a versioned duplicate map computed over the
+whole catalog instead of deduplicating only the copies inside its own candidate
+pool. [cross_source_dedup.py](cross_source_dedup.py) defines the map: one row per
+duplicate cluster member with its elected canonical copy and the match type.
+
+Two match types are tracked separately. `exact_dedup_key` is TaskCompendium's
+semantic deduplication key. `subset_content_hash` normalizes instruction text
+and hashes verifier and test content, so a repackaged subset source such as
+`FWeindel:validated-tasks/facet_v2` matches its `FACET-Terminal` original even
+though its environment metadata differs.
+
+Selection consumes the map by taking it as a dependency:
+`task_selection_step(curated, recipe, duplicate_map=...)`. With a map, selection
+drops each cluster's non-canonical members among the sources it reads and
+records them as duplicates; without one, it keeps in-batch contract
+deduplication.
+
+The map is built from a frozen Atlas load's sources by the Atlas v2 pipeline's
+`cross_source_dedup` workflow, which writes a versioned prefix:
+
+- `duplicate_map.parquet`: one row per cluster member,
+- `source_stats.parquet`: raw, unique, and duplicate task counts per source,
+- `pair_overlaps.parquet`: shared tasks per source pair,
+- `manifest.json` and `summary.json`: totals, the map digest, and scan routes.
+
 ## Source collapse
 
 The cross-source duplicate map also decides which sources Atlas folds under a

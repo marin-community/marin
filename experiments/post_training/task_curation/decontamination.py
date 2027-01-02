@@ -188,4 +188,4 @@ def selection_step(curated: dict[str, ArtifactStep], recipe: SelectionRecipe) ->
     """Bind a training selection, decontaminated first when its recipe declares it."""
     if recipe.decontamination is None:
         return task_selection_step(curated, recipe)
-    return task_selection_step(curated, recipe, decontamination_step(curated, recipe))
+    return task_selection_step(curated, recipe, decontamination=decontamination_step(curated, recipe))
