@@ -5,8 +5,7 @@ If you're using a TPU, more complete documentation for setting that up is availa
 
 ## Installing as a library
 
-For the training and evaluation commands, `Trainer`, and models that use named
-arrays, install the `named` extra. This includes runs that select
+For the training and evaluation commands and models that use named arrays, install the `named` extra. This includes runs that select
 `model.type: llama_native` through the CLI.
 
 ```bash
@@ -14,8 +13,17 @@ pip install "marin-levanter[named]"
 ```
 
 For the [Native Llama array APIs](reference/Native-Llama.md), install
-`marin-levanter` without extras. This environment runs the model, array data loader,
-Adam optimizer and checkpoint APIs without Haliax. Add the appropriate accelerator
+`marin-levanter` without extras. This environment runs the model, `LmDataConfig`, array data loader,
+`Trainer`, `TaggedEvaluator`, Adam optimizer and checkpoint APIs without Haliax.
+Pass the sequence length as an integer to `train_mixture` and `tagged_eval_sets`.
+Tagged and labeled evaluation use an integer `batch_size` and a JAX `NamedSharding`
+for the leading batch dimension, such as `NamedSharding(mesh, PartitionSpec("data"))`.
+
+`Trainer` defaults to explicit JAX sharding even when the `named` extra is installed.
+For models that use named arrays, pass `layout=NamedTrainingLayout.from_config(config)`
+from `levanter.named_training`.
+
+Add the appropriate accelerator
 extra for your platform. For example, use `marin-levanter[gpu]` for the array
 APIs on NVIDIA GPUs or `marin-levanter[gpu,named]` for CLI training.
 
