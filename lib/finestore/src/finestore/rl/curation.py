@@ -212,6 +212,7 @@ class SourceOrigin(StrEnum):
     PRINCETON_PLI = "PrincetonPLI"
     PROJECT_NUMINA = "project-numina"
     REASONING_GYM = "Reasoning Gym"
+    RENAISSANCE_LABS = "RenaissanceLabsEU"
     RST = "RST"
     SCALE_AI = "ScaleAI"
     SHUNZOU05 = "shunzou05"
