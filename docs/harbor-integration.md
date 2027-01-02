@@ -15,8 +15,10 @@ Before launching:
   also needs a writable part of the worker's cgroup v2 tree to contain task processes.
   Launcher preflight cannot check that permission on a remote worker.
 - BixBench and BFCL standalone Pi policies need prepared Pi images. Changed benchmark
-  policies need a new approved cohort version. See [verified cohorts](https://github.com/marin-community/marin/blob/main/eval_policy/README.md).
+  policies need a new approved cohort version.
   Historical tasks that install Pi at runtime fail preflight.
+- For hosted Pi, set `thinking_format` in the model’s `agent.agent_kwargs` or the Harbor
+  agent kwargs to match the model’s chat template.
 - Use a new results root if the old root has no recorded evaluator identity.
 
 ## Run a benchmark
@@ -389,8 +391,22 @@ invalidate reuse. A missing source-tree hash prevents reuse. The runtime lock is
 `vendor/harbor/uv.lock`. See the [vendor guide](https://github.com/marin-community/marin/blob/main/vendor/harbor/README.md)
 for direct CLI use and maintenance.
 
-Verified cohort labels fix parsed benchmark policies. To approve a changed policy, add
-a new cohort version and its source digests as described in the
-[cohort guide](https://github.com/marin-community/marin/blob/main/eval_policy/README.md).
+Verified cohort labels fix parsed benchmark policies. To approve a changed policy,
+update the [admission rules](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/eval_policy.py)
+and register the [cohort version and source digests](https://github.com/marin-community/marin/blob/main/lib/evalrecords/src/evalrecords/eval_policy_sources.py).
 Harbor runtime identity comes from the recorded Marin artifact checkout. A shared cohort
 label alone does not establish identical runtime behavior across checkouts.
+
+## September 2026 cohorts
+
+To reproduce the original runs, follow the [historical instructions](https://github.com/marin-community/marin/blob/23173fb11957548fcc3e6bf265294d5162a41bbc/eval_policy/README.md)
+in the checkout they specify.
+
+To use the September 16 SimpleQA or DS-1000 policy with the current Harbor runtime,
+copy `simpleqa-recovery.yaml` or `ds-1000-local.yaml` from
+`experiments/evaluation/configs/harbor/` into a separate directory. Keep the filename
+and replace the entire `datasets` list with one entry. Set `name` to `simpleqa` or
+`ds-1000`, respectively, and `version` to `mini-200`. Set `registry_url` to
+`https://raw.githubusercontent.com/marin-community/harbor/7b18505a56e5624f55887e3b20f4de452f698a7a/registry.json`.
+For DS-1000, also set `environment.force_build` to `true`. Pass the copy to
+`--harbor-config` with `--version eval-policy-2026-09-16-verified`.
