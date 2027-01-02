@@ -15,6 +15,7 @@ from marin.datakit.download.calibforge_relay import calibforge_relay_chat_normal
 from marin.datakit.download.codefeedback_instruction import SOURCE_NAME as CODEFEEDBACK_INSTRUCTION_SOURCE
 from marin.datakit.download.codefeedback_instruction import codefeedback_instruction_chat_normalize_steps
 from marin.datakit.download.coderforge import coderforge_chat_normalize_steps
+from marin.datakit.download.commontraces import REGISTERABLE_COMMONTRACES_TEACHERS, commontraces_chat_normalize_steps
 from marin.datakit.download.csharp_code_review import SOURCE_NAME as CSHARP_CODE_REVIEW_SOURCE
 from marin.datakit.download.csharp_code_review import csharp_code_review_chat_normalize_steps
 from marin.datakit.download.davinci_dev import davinci_dev_env_native_chat_normalize_steps
@@ -244,6 +245,10 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
         (name, lambda source_name=name: open_swe_traces_chat_normalize_steps(source_name))
         for name in OPEN_SWE_TRACES_PARTITIONS
     )
+    rows.extend(
+        (spec.source_name, lambda teacher_id=teacher_id: commontraces_chat_normalize_steps(teacher_id))
+        for teacher_id, spec in REGISTERABLE_COMMONTRACES_TEACHERS.items()
+    )
 
     v3_chains = nemotron_v3_steps()
     if set(v3_chains) != set(NEMOTRON_SFT_V3_TOKEN_COUNTS_B):
@@ -265,6 +270,9 @@ def all_sft_sources() -> dict[str, DatakitChatSource]:
     )
     # 09-21-tokenizer count of the relay rows plus a four-bytes-per-token estimate for the Kimi traces.
     token_counts[CALIBFORGE_RELAY_SOURCE] = 0.32
+    token_counts.update(
+        {spec.source_name: spec.rough_token_count_b for spec in REGISTERABLE_COMMONTRACES_TEACHERS.values()}
+    )
     # Language-gap SFT sources. Each count is the registered receipt's measured
     # training_tokens in billions; the counts precede any later mixture policy.
     token_counts[STRANDSET_RUST_SOURCE] = 0.0706
