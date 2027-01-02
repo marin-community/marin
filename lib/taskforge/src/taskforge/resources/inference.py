@@ -32,6 +32,7 @@ class InferenceRequest(Event[Completion]):
     previous: "InferenceRequest | None" = None
     sample: int = 0
     require_tool_call: bool = field(default=False, kw_only=True)
+    response_format: dict[str, object] | None = field(default=None, kw_only=True)
     _history: str = field(default="", init=False, repr=False, compare=False, metadata={"serialize": False})
 
     def __post_init__(self) -> None:
@@ -43,7 +44,11 @@ class InferenceRequest(Event[Completion]):
     @override
     def identity(self) -> object:
         identity = (self._history, self.tools, self.sampling) + ((self.sample,) if self.sample else ())
-        return (*identity, "tool_call_required") if self.require_tool_call else identity
+        if self.require_tool_call:
+            identity = (*identity, "tool_call_required")
+        if self.response_format is not None:
+            identity = (*identity, self.response_format)
+        return identity
 
     @property
     def conversation(self) -> tuple[Message, ...]:
@@ -112,6 +117,8 @@ class GlmInference(InferenceClient):
         }
         if request.require_tool_call:
             fields.update(tool_choice="required", parallel_tool_calls=False)
+        if request.response_format is not None:
+            fields["response_format"] = request.response_format
         try:
             result = await self.client.complete(
                 tuple(_message(message) for message in request.conversation), policy, fields

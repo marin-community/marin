@@ -33,6 +33,7 @@ class Resources:
 
     verifiers: RoundVerifier | None = None
     serial_validation: bool = False
+    hosted_judge_url: str = ""
 
     async def close_round(self) -> None:
         if self.verifiers is not None:

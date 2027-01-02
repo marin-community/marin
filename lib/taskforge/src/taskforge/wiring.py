@@ -199,11 +199,14 @@ def install(ctx: Context, resources: Resources) -> None:
 
     rollouts, grading = resources.rollouts, resources.grading
     if (judge := resources.role_inference.get("judge")) is not None:
-        rollouts = replace(rollouts, engine=JudgeEngine(rollouts.engine, ctx, judge))
+        rollouts = replace(rollouts, engine=JudgeEngine(rollouts.engine, ctx, judge, resources.hosted_judge_url))
         grading = replace(
             grading,
-            engine=JudgeEngine(grading.engine, ctx, judge),
-            fresh_engine=JudgeEngine(grading.fresh_engine, ctx, judge) if grading.fresh_engine else None,
+            engine=JudgeEngine(grading.engine, ctx, judge, resources.hosted_judge_url),
+            fresh_engine=(
+                JudgeEngine(grading.fresh_engine, ctx, judge, resources.hosted_judge_url)
+                if grading.fresh_engine else None
+            ),
         )
     ctx.observe(Resolved, cleanup_notes)
     if resources.verifiers is not None:
@@ -318,6 +321,7 @@ def build_resources(
         inference,
         verifiers,
         serial_validation=fresh_machines is not None,
+        hosted_judge_url=judge_url,
     )
 
 

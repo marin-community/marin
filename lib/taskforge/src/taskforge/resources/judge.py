@@ -34,6 +34,7 @@ class JudgeEngine:
     engine: Engine
     ctx: Context
     client: InferenceClient
+    hosted_base_url: str = ""
 
     async def run_task(
         self,
@@ -78,7 +79,9 @@ class JudgeEngine:
                     "max_continuations": 0,
                 }
             )
-            event = InferenceRequest(messages, (), sampling, sample=sample)
+            event = InferenceRequest(
+                messages, (), sampling, sample=sample, response_format=payload.get("response_format"),
+            )
             sample += 1
             async with self.ctx.scope("judge"):
                 self.ctx.resource(self.client, self.client.fingerprint)
@@ -138,7 +141,13 @@ class JudgeEngine:
                 raise _EffectFailure(error) from error
 
         spec = spec.model_copy(
-            update={"judge_connection": replace(connection, transport=httpx.MockTransport(transport))}
+            update={
+                "judge_connection": replace(
+                    connection,
+                    base_url=self.hosted_base_url or connection.base_url,
+                    transport=httpx.MockTransport(transport),
+                )
+            }
         )
         try:
             return await execute(spec)

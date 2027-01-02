@@ -81,6 +81,18 @@ async def test_required_tool_call_reaches_provider_and_changes_replay_identity()
     assert ordinary.identity() != required.identity()
 
 
+async def test_response_format_reaches_provider_and_changes_replay_identity() -> None:
+    ordinary = request()
+    response_format = {"type": "json_schema", "json_schema": {"name": "score", "schema": {"type": "object"}}}
+    structured = replace(ordinary, response_format=response_format)
+    backend = Backend((provider_completion(),))
+
+    await GlmInference(backend, "provider").complete(structured)
+
+    assert backend.calls[-1][2]["response_format"] == response_format
+    assert ordinary.identity() != structured.identity()
+
+
 @pytest.mark.parametrize(
     "error,expected,calls,retry_count",
     [
