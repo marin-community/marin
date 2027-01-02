@@ -1,0 +1,68 @@
+name: Submit an evaluation benchmark
+description: Propose a benchmark for Marin to evaluate.
+title: "[eval-submission] "
+labels: [community-eval]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue and its edit history are public. Leave out private data, credentials and signed URLs.
+  - type: input
+    id: name
+    attributes:
+      label: Benchmark name
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Motivation and description
+      description: How would this benchmark help Marin? What does it measure and how does it work?
+    validations:
+      required: true
+  - type: dropdown
+    id: author
+    attributes:
+      label: Did you author or co-author this benchmark?
+      options: ["Yes", "No"]
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Data repository URL
+      description: Link to the GitHub or Hugging Face repository that hosts the benchmark data.
+    validations:
+      required: true
+  - type: input
+    id: revision
+    attributes:
+      label: Data commit SHA or digest
+      description: If known, identify the exact version of the data.
+  - type: input
+    id: license_id
+    attributes:
+      label: Data license
+      description: Which license covers the data? It may differ from the code license. Enter unknown if unsure.
+    validations:
+      required: true
+  - type: input
+    id: implementation
+    attributes:
+      label: Reference implementation
+      description: Link to the GitHub repository with the code that runs or scores the benchmark, if available.
+  - type: input
+    id: marin_pr
+    attributes:
+      label: Marin PR
+      description: If you've started implementing this benchmark in Marin, link your pull request here. Drafts are welcome.
+  - type: textarea
+    id: results
+    attributes:
+      label: Published results
+      description: Link to reported scores, one URL per line.
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: What else should reviewers know?
