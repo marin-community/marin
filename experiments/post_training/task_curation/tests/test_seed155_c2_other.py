@@ -11,7 +11,7 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 
 from experiments.post_training.task_curation.datasets import seed155_c2_license_excluded, seed155_dataworld, six_gym_pg
-from experiments.post_training.task_curation.prebuilt import PrebuiltCohort
+from experiments.post_training.task_curation.pipeline import CurationRecipe
 from experiments.post_training.task_curation.source import EXCLUDED_TAG
 from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 
@@ -40,12 +40,11 @@ def _pg_row(**overrides) -> dict:
 def test_dataworld_uses_the_pinned_repaired_canonical_release():
     source = seed155_dataworld.sources()[0]
     assert source.info.id == "Zhanli-Li:DataWorld-Train-2k-part1"
-    assert isinstance(source.config, PrebuiltCohort)
-    assert source.config.expected_rows == 589
-    assert source.config.repo == "open-athena/seed155-zhanli-li-dataworld-train-2k-part1-repair-2fb25f65"
+    assert isinstance(source.config, CurationRecipe)
+    assert source.config.source.name == "open-athena/seed155-zhanli-li-dataworld-train-2k-part1-repair-20270102-v1"
     receipt = source.info.license_receipt
     assert receipt is not None and check_license(receipt).rule_id is LicenseCheckRule.PERMISSIVE
-    assert (receipt.dataset_id, receipt.revision) == (source.config.repo, source.config.revision)
+    assert (receipt.dataset_id, receipt.revision) == (source.config.source.name, source.config.source.revision)
     assert receipt.evidence[0].url.startswith(f"https://huggingface.co/datasets/{seed155_dataworld.UPSTREAM_REPO}/")
     assert EXCLUDED_TAG not in source.info.tags
     assert source.info.id in all_sources()
