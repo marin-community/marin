@@ -94,6 +94,9 @@ DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
+
+# A started sandbox answers its first command quickly, or a replacement sandbox should be tried.
+STARTUP_RETRY_BUDGET_SECONDS = 120.0
 ROOT_COMMAND_USERS = frozenset({"root", "0", "0:0"})
 UNSUPPORTED_USER_GROUP = "Daytona does not support execution users with an explicit group"
 COUNT_PREFIX = "SHELLBOX_COUNT="
@@ -1019,17 +1022,26 @@ class DaytonaMachine(ProcessMachine):
 
 
 async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None = CONTROL_CWD) -> ExecuteResponse:
-    """Run a root command in a started sandbox, repeating a request that failed in transit until the caller's
-    deadline: a sandbox's first commands can take longer than one request to answer.
+    """Run a root command in a started sandbox, retrying a request that failed in transit for a bounded time.
+
+    A sandbox's first commands can take longer than one request to answer, so the budget is far longer than a
+    normal request, but it is bounded: a sandbox that never answers hands the attempt back to the retry that
+    builds a fresh one, instead of consuming the caller's whole episode deadline without recording anything.
 
     Raises:
         ConnectionError: Daytona's runner cannot reach the new sandbox's container, which a new sandbox can repair.
     """
     try:
-        return await retry_transient(
-            lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT),
-            retries=math.inf,
-        )
+        async with asyncio.timeout(STARTUP_RETRY_BUDGET_SECONDS):
+            return await retry_transient(
+                lambda: sandbox.process.exec(_control_command(script), cwd=cwd, timeout=INTERRUPT_TIMEOUT),
+                retries=math.inf,
+            )
+    except TimeoutError as error:
+        raise ConnectionError(
+            f"Daytona sandbox {sandbox.id} did not answer its startup command within "
+            f"{STARTUP_RETRY_BUDGET_SECONDS:.0f} s"
+        ) from error
     except DaytonaError as error:
         if not _runner_fault(error):
             raise
